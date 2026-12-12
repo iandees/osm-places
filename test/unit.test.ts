@@ -1,0 +1,170 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { PMTiles, tileIdToZxy, zxyToTileId, type Source } from "pmtiles";
+import { afterAll, describe, expect, it } from "vitest";
+import { classify } from "../src/builder/categories";
+import { representativePoint } from "../src/builder/normalize";
+import { Compression, PMTilesWriter } from "../src/builder/pmtiles-writer";
+import { haversineMeters, latToTileY, lonToTileX, tilesCoveringCircle } from "../src/shared/geo";
+import { keyToPlaceId, placeIdToKey } from "../src/shared/place";
+import { normalizeText, textMatcher } from "../src/shared/query";
+import { FsStore } from "./fs-store";
+
+const tmp = mkdtempSync(join(tmpdir(), "osm-places-"));
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+describe("place ids", () => {
+  it("round-trips through the numeric key, including ids beyond 2^32", () => {
+    for (const id of ["n1", "w456", "r789", "n12999999999", "w1400000000"]) {
+      expect(keyToPlaceId(placeIdToKey(id)!)).toBe(id);
+    }
+    expect(placeIdToKey("x1")).toBeNull();
+    expect(placeIdToKey("n")).toBeNull();
+    expect(placeIdToKey("n12a")).toBeNull();
+  });
+  it("orders by id then type", () => {
+    expect(placeIdToKey("n5")!).toBeLessThan(placeIdToKey("w5")!);
+    expect(placeIdToKey("r5")!).toBeLessThan(placeIdToKey("n6")!);
+  });
+});
+
+describe("classify", () => {
+  it("maps known values and renames where configured", () => {
+    expect(classify({ amenity: "cafe" })).toEqual({ category: "cafe", group: "food_drink", osm_tag: "amenity=cafe" });
+    expect(classify({ aeroway: "aerodrome" })?.category).toBe("airport");
+    expect(classify({ shop: "bakery" })).toMatchObject({ category: "bakery", group: "shopping" });
+  });
+  it("skips excluded values but falls through to other keys", () => {
+    expect(classify({ amenity: "bench" })).toBeNull();
+    expect(classify({ amenity: "parking", shop: "car" })?.osm_tag).toBe("shop=car");
+  });
+  it("only takes tourism=information when it is an office", () => {
+    expect(classify({ tourism: "information", information: "board" })).toBeNull();
+    expect(classify({ tourism: "information", information: "office" })?.category).toBe("visitor_center");
+  });
+  it("uses the first of multiple values", () => {
+    expect(classify({ amenity: "cafe;bar" })?.category).toBe("cafe");
+  });
+  it("ignores keys without default group for unlisted values", () => {
+    expect(classify({ railway: "rail" })).toBeNull();
+  });
+});
+
+describe("representativePoint", () => {
+  const inside = (pt: [number, number], ring: Array<[number, number]>) => {
+    let c = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i];
+      const [xj, yj] = ring[j];
+      if (yi > pt[1] !== yj > pt[1] && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  };
+  it("uses the centroid for convex shapes", () => {
+    const sq: Array<[number, number]> = [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]];
+    const [x, y] = representativePoint([[sq]]);
+    expect(x).toBeCloseTo(1);
+    expect(y).toBeCloseTo(1);
+  });
+  it("stays inside a U shape", () => {
+    const u: Array<[number, number]> = [[0, 0], [3, 0], [3, 3], [2, 3], [2, 1], [1, 1], [1, 3], [0, 3], [0, 0]];
+    const p = representativePoint([[u]]);
+    expect(inside(p, u)).toBe(true);
+  });
+  it("avoids holes and picks the largest part", () => {
+    const outer: Array<[number, number]> = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]];
+    const hole: Array<[number, number]> = [[2, 2], [8, 2], [8, 8], [2, 8], [2, 2]];
+    const small: Array<[number, number]> = [[20, 20], [21, 20], [21, 21], [20, 21], [20, 20]];
+    const p = representativePoint([[small], [outer, hole]]);
+    expect(inside(p, outer) && !inside(p, hole)).toBe(true);
+  });
+});
+
+describe("geo", () => {
+  it("computes tiles", () => {
+    expect([lonToTileX(-122.4194, 15), latToTileY(37.7749, 15)]).toEqual([5241, 12665]);
+    expect(lonToTileX(180, 4)).toBe(15);
+    expect(latToTileY(-90, 4)).toBe(15);
+  });
+  it("haversine is sane", () => {
+    expect(haversineMeters(0, 0, 0, 1)).toBeGreaterThan(111_000);
+    expect(haversineMeters(0, 0, 0, 1)).toBeLessThan(111_400);
+  });
+  it("covers a circle with the tiles that contain its edge points", () => {
+    const lat = 37.7749, lon = -122.4194, r = 1500;
+    const tiles = new Set(tilesCoveringCircle(lat, lon, r, 15).map((t) => t.join("/")));
+    for (let a = 0; a < 360; a += 10) {
+      const dLat = ((r * 0.999) / 6_371_008.8) * (180 / Math.PI) * Math.sin((a * Math.PI) / 180);
+      const dLon = (((r * 0.999) / 6_371_008.8) * (180 / Math.PI) * Math.cos((a * Math.PI) / 180)) / Math.cos((lat * Math.PI) / 180);
+      const key = `15/${lonToTileX(lon + dLon, 15)}/${latToTileY(lat + dLat, 15)}`;
+      expect(tiles.has(key)).toBe(true);
+    }
+  });
+  it("wraps across the antimeridian", () => {
+    const xs = new Set(tilesCoveringCircle(0, 179.999, 1000, 15).map((t) => t[1]));
+    expect(xs.has(0)).toBe(true);
+    expect(xs.has(2 ** 15 - 1)).toBe(true);
+  });
+});
+
+describe("text matching", () => {
+  it("normalizes accents, case and punctuation", () => {
+    expect(normalizeText("Café  Ümlaut-Bar!")).toBe("cafe umlaut bar");
+  });
+  it("ranks exact > prefix > word > tokens", () => {
+    const base = { id: "n1", category: "cafe", group: "food_drink", osm_tag: "", lat: 0, lon: 0, tags: {} };
+    const m = textMatcher("blue bottle");
+    expect(m({ ...base, name: "Blue Bottle" })).toBe(4);
+    expect(m({ ...base, name: "Blue Bottle Coffee" })).toBe(3);
+    expect(m({ ...base, name: "The Blue Bottle" })).toBe(2);
+    expect(m({ ...base, name: "Bottle of Blue" })).toBe(1);
+    expect(m({ ...base, name: "Starbucks" })).toBe(0);
+    expect(textMatcher("starbucks")({ ...base, name: "スターバックス", names: { en: "Starbucks" } })).toBe(4);
+  });
+});
+
+describe("PMTilesWriter", () => {
+  it("writes archives the reference reader can read, including leaf directories", async () => {
+    // 60k scattered z15 tiles is enough to overflow the 16 KiB root and force leaf directories.
+    // Irregular gaps so the directory does not compress away.
+    const ids: number[] = [];
+    let id = zxyToTileId(15, 0, 0);
+    let seed = 42;
+    const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    for (let i = 0; i < 60_000; i++) ids.push((id += 1 + Math.floor(rand() * 10_000)));
+    const path = join(tmp, "stress.pmtiles");
+    const w = new PMTilesWriter(path);
+    for (const id of ids) await w.addTile(id, gzipSync(Buffer.from(`[${id}]`)));
+    await w.finish({
+      tileType: 0, tileCompression: Compression.Gzip, minZoom: 15, maxZoom: 15,
+      bounds: [-180, -85, 180, 85], center: [0, 0, 15], metadata: { name: "stress" },
+    });
+
+    const store = new FsStore(tmp);
+    const source: Source = {
+      getKey: () => "stress.pmtiles",
+      getBytes: async (o, l) => ({ data: await store.getRange("stress.pmtiles", o, l) }),
+    };
+    const archive = new PMTiles(source);
+    const header = await archive.getHeader();
+    expect(header.numTileEntries).toBe(60_000);
+    expect(header.leafDirectoryLength).toBeGreaterThan(0);
+    expect(await archive.getMetadata()).toEqual({ name: "stress" });
+    for (const id of [ids[0], ids[1], ids[12345], ids[59_999]]) {
+      const [z, x, y] = tileIdToZxy(id);
+      const res = await archive.getZxy(z, x, y);
+      expect(new TextDecoder().decode(res!.data)).toBe(`[${id}]`);
+    }
+    const [z, x, y] = tileIdToZxy(ids[100] + 1);
+    expect(await archive.getZxy(z, x, y)).toBeUndefined();
+  });
+
+  it("rejects out-of-order tiles", async () => {
+    const w = new PMTilesWriter(join(tmp, "bad.pmtiles"));
+    await w.addTile(10, new Uint8Array([1]));
+    await expect(w.addTile(10, new Uint8Array([1]))).rejects.toThrow(/ascending/);
+    await w.abort();
+  });
+});

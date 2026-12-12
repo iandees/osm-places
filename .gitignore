@@ -1,0 +1,7 @@
+node_modules/
+build/
+work/
+.wrangler/
+*.osm.pbf
+!test/fixtures/*.osm.pbf
+.dev.vars

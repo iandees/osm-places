@@ -1,0 +1,12 @@
+name = "osm-places"
+main = "src/worker/index.ts"
+compatibility_date = "2026-11-01"
+
+[vars]
+PREFIX = "places"
+# CORS_ORIGINS = "https://your-app.example"
+# API_TOKEN is a secret: `npx wrangler secret put API_TOKEN`
+
+[[r2_buckets]]
+binding = "PLACES"
+bucket_name = "osm-places"

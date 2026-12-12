@@ -1,0 +1,152 @@
+/**
+ * Cloudflare Worker serving the places API from R2.
+ *
+ *   GET /v1/places/nearby?lat=..&lon=..[&radius=250][&limit=20][&q=coffee][&category=cafe,food_drink]
+ *   GET /v1/places/:id          e.g. /v1/places/n1234567, /v1/places/w89, /v1/places/r42
+ *   GET /v1/meta                dataset version, build time, counts
+ *
+ * All responses carry the dataset `version` so check-ins can record what they were matched against.
+ */
+import { PlacesStore, QueryError, type ObjectStore } from "../shared/query";
+
+export interface Env {
+  PLACES: R2Bucket;
+  /** Key prefix in the bucket; datasets live at <PREFIX>/<version>/ and <PREFIX>/current.json. */
+  PREFIX?: string;
+  /** Optional shared secret; when set, requests need `Authorization: Bearer <API_TOKEN>`. */
+  API_TOKEN?: string;
+  /** Comma-separated allowed CORS origins, or "*". Unset disables CORS headers. */
+  CORS_ORIGINS?: string;
+}
+
+const CACHE_ORIGIN = "https://osm-places.cache";
+
+/**
+ * R2 reads. Range reads only ever target versioned (immutable) objects, so they are also cached in the
+ * colo's Cache API; the cache write is awaited (misses only) so it is never tied to another request's lifetime.
+ */
+class R2Store implements ObjectStore {
+  constructor(private readonly bucket: R2Bucket) {}
+
+  async get(key: string): Promise<ArrayBuffer | null> {
+    const obj = await this.bucket.get(key);
+    return obj ? obj.arrayBuffer() : null;
+  }
+
+  async getRange(key: string, offset: number, length: number): Promise<ArrayBuffer> {
+    const cacheKey = new Request(`${CACHE_ORIGIN}/${key}?r=${offset}-${length}`);
+    const cache = caches.default;
+    const hit = await cache.match(cacheKey);
+    if (hit) return hit.arrayBuffer();
+    const obj = await this.bucket.get(key, { range: { offset, length } });
+    if (!obj) throw new Error(`R2 object not found: ${key}`);
+    const data = await obj.arrayBuffer();
+    try {
+      await cache.put(cacheKey, new Response(data.slice(0), { headers: { "cache-control": "public, max-age=604800, immutable" } }));
+    } catch (err) {
+      console.warn("cache put failed", err);
+    }
+    return data;
+  }
+}
+
+// One store per isolate: keeps PMTiles directories, the id index and decoded tiles warm across requests.
+let store: PlacesStore | undefined;
+
+function getStore(env: Env): PlacesStore {
+  store ??= new PlacesStore(new R2Store(env.PLACES), env.PREFIX ?? "places");
+  return store;
+}
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...headers },
+  });
+}
+
+function num(v: string | null): number | undefined {
+  if (v === null || v === "") return undefined;
+  return Number(v);
+}
+
+function corsHeaders(req: Request, env: Env): Record<string, string> {
+  if (!env.CORS_ORIGINS) return {};
+  const origin = req.headers.get("origin");
+  const allowed = env.CORS_ORIGINS.split(",").map((s) => s.trim());
+  const allow = allowed.includes("*") ? "*" : origin && allowed.includes(origin) ? origin : null;
+  if (!allow) return {};
+  return {
+    "access-control-allow-origin": allow,
+    "access-control-allow-methods": "GET, OPTIONS",
+    "access-control-allow-headers": "authorization, content-type",
+    vary: "origin",
+  };
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ab.length !== bb.length) return false;
+  return crypto.subtle.timingSafeEqual(ab, bb);
+}
+
+async function route(req: Request, env: Env): Promise<Response> {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/+$/, "");
+  const places = getStore(env);
+  const cacheable = { "cache-control": env.API_TOKEN ? "private, max-age=300" : "public, max-age=300" };
+
+  if (path === "/v1/places/nearby") {
+    const p = url.searchParams;
+    if (!p.has("lat") || !p.has("lon")) throw new QueryError("lat and lon are required");
+    const categories = (p.get("category") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    const result = await places.nearby({
+      lat: Number(p.get("lat")),
+      lon: Number(p.get("lon")),
+      radius: num(p.get("radius")),
+      limit: num(p.get("limit")),
+      q: p.get("q") ?? undefined,
+      categories,
+    });
+    return json(result, 200, cacheable);
+  }
+
+  const m = /^\/v1\/places\/([^/]+)$/.exec(path);
+  if (m) {
+    const { version, place } = await places.get(decodeURIComponent(m[1]));
+    if (!place) return json({ error: "not_found", version }, 404, cacheable);
+    return json({ version, place }, 200, cacheable);
+  }
+
+  if (path === "/v1/meta") return json(await places.meta(), 200, { "cache-control": "public, max-age=60" });
+  if (path === "" || path === "/healthz") return json({ ok: true });
+  return json({ error: "not_found" }, 404);
+}
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const cors = corsHeaders(req, env);
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "method_not_allowed" }, 405, cors);
+
+    if (env.API_TOKEN) {
+      const auth = req.headers.get("authorization") ?? "";
+      if (!timingSafeEqual(auth, `Bearer ${env.API_TOKEN}`)) return json({ error: "unauthorized" }, 401, cors);
+    }
+
+    let res: Response;
+    try {
+      res = await route(req, env);
+    } catch (err) {
+      if (err instanceof QueryError) res = json({ error: err.message }, err.status);
+      else {
+        console.error(err);
+        res = json({ error: "internal_error" }, 500);
+      }
+    }
+    for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
+    return res;
+  },
+} satisfies ExportedHandler<Env>;

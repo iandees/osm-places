@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="osm-places fixture">
+  <node id="1" version="1" lat="37.776" lon="-122.423">
+    <tag k="amenity" v="cafe"/>
+    <tag k="name" v="Blue Bottle Coffee"/>
+    <tag k="name:ja" v="ブルーボトルコーヒー"/>
+    <tag k="cuisine" v="coffee_shop;donut"/>
+    <tag k="opening_hours" v="Mo-Su 07:00-18:00"/>
+    <tag k="website" v="https://example.com/bb"/>
+    <tag k="addr:housenumber" v="315"/>
+    <tag k="addr:street" v="Linden Street"/>
+    <tag k="addr:city" v="San Francisco"/>
+    <tag k="addr:postcode" v="94102"/>
+    <tag k="source" v="survey"/>
+  </node>
+  <node id="2" version="1" lat="37.7761" lon="-122.4231">
+    <tag k="amenity" v="bench"/>
+    <tag k="name" v="Memorial Bench"/>
+  </node>
+  <node id="3" version="1" lat="37.7762" lon="-122.4232">
+    <tag k="shop" v="convenience"/>
+  </node>
+  <node id="4" version="1" lat="37.7614" lon="-122.4241">
+    <tag k="amenity" v="restaurant"/>
+    <tag k="name" v="Tartine Bakery"/>
+    <tag k="alt_name" v="Tartine"/>
+  </node>
+  <node id="5" version="1" lat="37.7796" lon="-122.4141">
+    <tag k="railway" v="station"/>
+    <tag k="name" v="Civic Center"/>
+    <tag k="public_transport" v="station"/>
+  </node>
+  <node id="6" version="1" lat="37.7797" lon="-122.4142">
+    <tag k="tourism" v="information"/>
+    <tag k="information" v="board"/>
+    <tag k="name" v="History board"/>
+  </node>
+  <node id="7" version="1" lat="37.7788" lon="-122.4148">
+    <tag k="shop" v="supermarket"/>
+    <tag k="brand" v="Safeway"/>
+    <tag k="brand:wikidata" v="Q1508234"/>
+  </node>
+  <node id="8" version="1" lat="37.7765" lon="-122.4235">
+    <tag k="amenity" v="café"/>
+    <tag k="name" v="Café Ümlaut"/>
+  </node>
+  <node id="10" version="1" lat="37.7755" lon="-122.4355"/>
+  <node id="11" version="1" lat="37.7755" lon="-122.4325"/>
+  <node id="12" version="1" lat="37.7775" lon="-122.4325"/>
+  <node id="13" version="1" lat="37.7775" lon="-122.4355"/>
+  <node id="20" version="1" lat="37.77" lon="-122.45"/>
+  <node id="21" version="1" lat="37.77" lon="-122.447"/>
+  <node id="22" version="1" lat="37.773" lon="-122.447"/>
+  <node id="23" version="1" lat="37.773" lon="-122.4475"/>
+  <node id="24" version="1" lat="37.7705" lon="-122.4475"/>
+  <node id="25" version="1" lat="37.7705" lon="-122.4495"/>
+  <node id="26" version="1" lat="37.773" lon="-122.4495"/>
+  <node id="27" version="1" lat="37.773" lon="-122.45"/>
+  <node id="30" version="1" lat="37.78" lon="-122.47"/>
+  <node id="31" version="1" lat="37.78" lon="-122.46"/>
+  <node id="32" version="1" lat="37.788" lon="-122.46"/>
+  <node id="33" version="1" lat="37.788" lon="-122.47"/>
+  <node id="34" version="1" lat="37.782" lon="-122.468"/>
+  <node id="35" version="1" lat="37.782" lon="-122.462"/>
+  <node id="36" version="1" lat="37.786" lon="-122.462"/>
+  <node id="37" version="1" lat="37.786" lon="-122.468"/>
+  <node id="50" version="1" lat="35.6595" lon="139.7005">
+    <tag k="amenity" v="cafe"/>
+    <tag k="name" v="スターバックス"/>
+    <tag k="name:en" v="Starbucks"/>
+    <tag k="brand" v="Starbucks"/>
+  </node>
+  <node id="51" version="1" lat="35.658" lon="139.7016">
+    <tag k="place" v="neighbourhood"/>
+    <tag k="name" v="渋谷"/>
+    <tag k="name:en" v="Shibuya"/>
+  </node>
+  <way id="100" version="1">
+    <nd ref="10"/>
+    <nd ref="11"/>
+    <nd ref="12"/>
+    <nd ref="13"/>
+    <nd ref="10"/>
+    <tag k="leisure" v="park"/>
+    <tag k="name" v="Alamo Square"/>
+  </way>
+  <way id="101" version="1">
+    <nd ref="20"/>
+    <nd ref="21"/>
+    <nd ref="22"/>
+    <nd ref="23"/>
+    <nd ref="24"/>
+    <nd ref="25"/>
+    <nd ref="26"/>
+    <nd ref="27"/>
+    <nd ref="20"/>
+    <tag k="tourism" v="museum"/>
+    <tag k="name" v="U Museum"/>
+    <tag k="building" v="yes"/>
+  </way>
+  <way id="102" version="1">
+    <nd ref="30"/>
+    <nd ref="31"/>
+    <nd ref="32"/>
+    <nd ref="33"/>
+    <nd ref="30"/>
+
+  </way>
+  <way id="103" version="1">
+    <nd ref="34"/>
+    <nd ref="35"/>
+    <nd ref="36"/>
+    <nd ref="37"/>
+    <nd ref="34"/>
+
+  </way>
+  <relation id="200" version="1">
+    <member type="way" ref="102" role="outer"/>
+    <member type="way" ref="103" role="inner"/>
+    <tag k="type" v="multipolygon"/>
+    <tag k="leisure" v="garden"/>
+    <tag k="name" v="Ring Garden"/>
+    <tag k="wikidata" v="Q42"/>
+  </relation>
+</osm>

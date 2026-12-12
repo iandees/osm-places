@@ -1,0 +1,43 @@
+/**
+ * Storage layout shared by the builder and the Worker.
+ *
+ *   <prefix>/current.json            -> { "version": "<version>" }   (written last; flips readers over)
+ *   <prefix>/<version>/meta.json     -> BuildMeta
+ *   <prefix>/<version>/places.pmtiles
+ *       PMTiles v3 archive, single zoom level (meta.zoom). Each tile is gzip'd JSON: Place[].
+ *   <prefix>/<version>/ids.bin
+ *       Sorted fixed-width records: float64 key (placeIdToKey) + uint32 PMTiles tile id, little-endian.
+ *   <prefix>/<version>/ids.idx
+ *       float64 first key of every block of ID_BLOCK_RECORDS records in ids.bin.
+ */
+
+export const FORMAT = "osm-places/1";
+export const PLACES_FILE = "places.pmtiles";
+export const IDS_FILE = "ids.bin";
+export const IDS_INDEX_FILE = "ids.idx";
+export const META_FILE = "meta.json";
+export const CURRENT_FILE = "current.json";
+
+export const ID_RECORD_BYTES = 12;
+export const ID_BLOCK_RECORDS = 4096;
+
+export interface BuildMeta {
+  format: string;
+  version: string;
+  built_at: string;
+  /** Replication timestamp of the source extract, when it has one. */
+  source_timestamp: string | null;
+  source_file: string;
+  zoom: number;
+  places: number;
+  tiles: number;
+  id_blocks: number;
+  bounds: [number, number, number, number] | null;
+  attribution: string;
+}
+
+export interface CurrentPointer {
+  version: string;
+}
+
+export const ATTRIBUTION = "© OpenStreetMap contributors, ODbL 1.0. https://www.openstreetmap.org/copyright";

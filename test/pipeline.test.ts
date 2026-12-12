@@ -1,0 +1,134 @@
+/**
+ * End to end: build the fixture with the real builder (osmium + TypeScript), then query the output
+ * through the same PlacesStore the Worker uses.
+ */
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { PlacesStore, QueryError } from "../src/shared/query";
+import { FsStore } from "./fs-store";
+
+const root = mkdtempSync(join(tmpdir(), "osm-places-e2e-"));
+let store: PlacesStore;
+let fs: FsStore;
+
+beforeAll(() => {
+  execFileSync("npx", ["tsx", "scripts/make-fixture.ts"], { stdio: "ignore" });
+  execFileSync(
+    "npx",
+    ["tsx", "src/builder/build.ts", "--input", "test/fixtures/sample.osm.pbf", "--out", join(root, "places"),
+      "--work", join(root, "work"), "--version", "v1"],
+    { stdio: "ignore" },
+  );
+  writeFileSync(join(root, "places", "current.json"), JSON.stringify({ version: "v1" }));
+  fs = new FsStore(root);
+  store = new PlacesStore(fs, "places");
+}, 60_000);
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+const SF = { lat: 37.7765, lon: -122.4225 };
+
+describe("built dataset", () => {
+  it("has metadata", async () => {
+    const meta = await store.meta();
+    expect(meta).toMatchObject({ version: "v1", zoom: 15, places: 10, source_timestamp: "2026-12-07T00:00:00Z" });
+  });
+
+  it("finds nearby places sorted by distance, without excluded or unnamed features", async () => {
+    const { places, version } = await store.nearby({ ...SF, radius: 300 });
+    expect(version).toBe("v1");
+    expect(places.map((p) => p.id)).toEqual(["n1", "n8"]); // ~70 m and ~88 m away
+    expect(places[0].distance_m).toBeLessThan(places[1].distance_m);
+  });
+
+  it("returns normalized place objects", async () => {
+    const { place } = await store.get("n1");
+    expect(place).toMatchObject({
+      id: "n1",
+      name: "Blue Bottle Coffee",
+      names: { ja: "ブルーボトルコーヒー" },
+      category: "cafe",
+      group: "food_drink",
+      osm_tag: "amenity=cafe",
+      lat: 37.776,
+      lon: -122.423,
+      cuisine: ["coffee_shop", "donut"],
+      opening_hours: "Mo-Su 07:00-18:00",
+      website: "https://example.com/bb",
+      address: { housenumber: "315", street: "Linden Street", city: "San Francisco", postcode: "94102" },
+    });
+    // Bookkeeping tags are dropped; extracted address/name tags do not repeat in tags.
+    expect(place!.tags.source).toBeUndefined();
+    expect(place!.tags["addr:street"]).toBeUndefined();
+    expect(place!.tags.amenity).toBe("cafe");
+  });
+
+  it("handles areas: ways and multipolygon relations, with an inside point and bbox", async () => {
+    const park = (await store.get("w100")).place!;
+    expect(park).toMatchObject({ name: "Alamo Square", category: "park", group: "outdoors" });
+    expect(park.lat).toBeCloseTo(37.7765, 4);
+    expect(park.lon).toBeCloseTo(-122.434, 4);
+    expect(park.bbox).toEqual([-122.4355, 37.7755, -122.4325, 37.7775]);
+
+    const museum = (await store.get("w101")).place!;
+    // The U's centroid (in the notch) would be wrong; the point must be in one of the arms or the base.
+    const inNotch = museum.lon > -122.4495 && museum.lon < -122.4475 && museum.lat > 37.7705;
+    expect(inNotch).toBe(false);
+
+    const garden = (await store.get("r200")).place!;
+    expect(garden).toMatchObject({ name: "Ring Garden", category: "garden", wikidata: "Q42" });
+    const inHole = garden.lon > -122.468 && garden.lon < -122.462 && garden.lat > 37.782 && garden.lat < 37.786;
+    expect(inHole).toBe(false);
+  });
+
+  it("uses brand when there is no name", async () => {
+    expect((await store.get("n7")).place).toMatchObject({ name: "Safeway", brand: "Safeway", brand_wikidata: "Q1508234" });
+  });
+
+  it("returns null for unknown or filtered-out ids", async () => {
+    expect((await store.get("n2")).place).toBeNull(); // bench
+    expect((await store.get("n3")).place).toBeNull(); // unnamed
+    expect((await store.get("n999999")).place).toBeNull();
+    expect((await store.get("n0")).place).toBeNull();
+  });
+
+  it("filters by text, matching accents and other languages", async () => {
+    const r1 = await store.nearby({ ...SF, radius: 2000, q: "cafe umlaut" });
+    expect(r1.places.map((p) => p.id)).toEqual(["n8"]);
+    const tokyo = await store.nearby({ lat: 35.659, lon: 139.701, radius: 500, q: "starbucks" });
+    expect(tokyo.places.map((p) => p.name)).toEqual(["スターバックス"]);
+  });
+
+  it("filters by category or group", async () => {
+    const r = await store.nearby({ ...SF, radius: 2000, categories: ["transport", "park"] });
+    expect(r.places.map((p) => p.id).sort()).toEqual(["n5", "w100"]);
+  });
+
+  it("validates input", async () => {
+    await expect(store.nearby({ lat: 91, lon: 0 })).rejects.toBeInstanceOf(QueryError);
+    await expect(store.nearby({ ...SF, radius: 50_000 })).rejects.toThrow(/radius/);
+    await expect(store.nearby({ ...SF, limit: 0 })).rejects.toThrow(/limit/);
+    await expect(store.get("bogus")).rejects.toThrow(/id must/);
+  });
+
+  it("serves repeat queries from cache", async () => {
+    await store.nearby({ ...SF, radius: 300 });
+    const before = fs.rangeReads;
+    await store.nearby({ ...SF, radius: 300 });
+    expect(fs.rangeReads).toBe(before);
+  });
+
+  it("produces identical output when dense regions are split into sub-buckets", () => {
+    execFileSync(
+      "npx",
+      ["tsx", "src/builder/build.ts", "--input", "test/fixtures/sample.osm.pbf", "--out", join(root, "split"),
+        "--work", join(root, "work-split"), "--version", "v1", "--max-bucket-mb", "0.0000001"],
+      { stdio: "ignore" },
+    );
+    for (const f of ["places.pmtiles", "ids.bin", "ids.idx"]) {
+      expect(readFileSync(join(root, "split", "v1", f)).equals(readFileSync(join(root, "places", "v1", f)))).toBe(true);
+    }
+  }, 60_000);
+});

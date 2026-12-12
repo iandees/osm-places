@@ -1,0 +1,32 @@
+{
+  "name": "osm-places",
+  "version": "1.0.0",
+  "description": "OpenStreetMap places/POIs as tiled archives on R2, queried from a Cloudflare Worker",
+  "scripts": {
+    "build:places": "tsx src/builder/build.ts",
+    "upload": "tsx src/builder/upload.ts",
+    "fixture": "tsx scripts/make-fixture.ts",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
+    "test": "vitest run"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/lib-storage": "^3.1189.0",
+    "pmtiles": "^4.5.0",
+    "polylabel": "^2.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "@types/node": "^26.6.12",
+    "@types/polylabel": "^2.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.173.1"
+  },
+  "private": true,
+  "type": "module"
+}
