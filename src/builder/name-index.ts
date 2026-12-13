@@ -11,15 +11,30 @@ import { parseArgs } from "node:util";
 import { META_FILE, PLACES_FILE, type BuildMeta } from "../shared/layout";
 import {
   ByteWriter,
+  CHAMPIONS,
   DICT_BLOCK_ENTRIES,
   NAMES_DICT_FILE,
   NAMES_INDEX_FILE,
   NAMES_POST_FILE,
   indexTerms,
+  writeChampions,
   writePostingList,
 } from "../shared/names-format";
 import type { Place } from "../shared/place";
 import { openTiles } from "./pmtiles-read";
+
+class U8Vec {
+  data = new Uint8Array(1 << 20);
+  length = 0;
+  push(v: number) {
+    if (this.length === this.data.length) {
+      const next = new Uint8Array(this.data.length * 2);
+      next.set(this.data);
+      this.data = next;
+    }
+    this.data[this.length++] = v;
+  }
+}
 
 class U32Vec {
   data = new Uint32Array(1 << 20);
@@ -92,22 +107,38 @@ export interface NameIndexStats {
   terms: number;
   postings: number;
   dict_blocks: number;
+  /** Champion tiles kept per term (see names-format.ts); absent when the index has none. */
+  champions?: number;
 }
 
 export function buildNameIndex(dir: string, log: (msg: string) => void = () => {}): NameIndexStats {
   const tiles = openTiles(join(dir, PLACES_FILE));
   const interner = new Interner();
+  let anyImportance = false;
   const pairTerm = new U32Vec();
   const pairTile = new U32Vec();
+  const pairImp = new U8Vec();
   const started = Date.now();
 
   for (let i = 0; i < tiles.ids.length; i++) {
     const places = JSON.parse(tiles.read(i).toString("utf8")) as Place[];
-    const here = new Set<number>();
-    for (const p of places) for (const name of placeNames(p)) for (const t of indexTerms(name)) here.add(interner.id(t));
-    for (const t of here) {
+    // Per term in this tile: importance (0..100) of the most important place carrying it.
+    const here = new Map<number, number>();
+    for (const p of places) {
+      const imp = p.importance ? Math.round(p.importance * 100) : 0;
+      for (const name of placeNames(p)) {
+        for (const t of indexTerms(name)) {
+          const id = interner.id(t);
+          const seen = here.get(id);
+          if (seen === undefined || imp > seen) here.set(id, imp);
+          if (imp > 0) anyImportance = true;
+        }
+      }
+    }
+    for (const [t, imp] of here) {
       pairTerm.push(t);
       pairTile.push(tiles.ids[i]);
+      pairImp.push(imp);
     }
     if (i % 500_000 === 0 && i) log(`  scanned ${i.toLocaleString()}/${tiles.ids.length.toLocaleString()} tiles, ${interner.terms.length.toLocaleString()} terms`);
   }
@@ -128,9 +159,15 @@ export function buildNameIndex(dir: string, log: (msg: string) => void = () => {
   for (let r = 0; r < nTerms; r++) starts[r + 1] += starts[r];
   const cursor = starts.slice(0, nTerms);
   const sorted = new Uint32Array(nPairs);
-  for (let i = 0; i < nPairs; i++) sorted[cursor[rank[pairTerm.data[i]]]++] = pairTile.data[i];
+  const sortedImp = new Uint8Array(anyImportance ? nPairs : 0);
+  for (let i = 0; i < nPairs; i++) {
+    const at = cursor[rank[pairTerm.data[i]]]++;
+    sorted[at] = pairTile.data[i];
+    if (anyImportance) sortedImp[at] = pairImp.data[i];
+  }
   pairTerm.data = new Uint32Array(0);
   pairTile.data = new Uint32Array(0);
+  pairImp.data = new Uint8Array(0);
 
   const dict = new FileSink(join(dir, NAMES_DICT_FILE));
   const post = new FileSink(join(dir, NAMES_POST_FILE));
@@ -152,6 +189,7 @@ export function buildNameIndex(dir: string, log: (msg: string) => void = () => {
     while (shared < prev.length && shared < bytes.length && prev[shared] === bytes[shared]) shared++;
     const before = post.writer.length;
     writePostingList(post.writer, sorted, starts[r], starts[r + 1]);
+    if (anyImportance && starts[r + 1] - starts[r] > CHAMPIONS) writeChampions(post.writer, champions(sorted, sortedImp, starts[r], starts[r + 1]));
     const postLength = post.writer.length - before;
     const w = dict.writer;
     w.varint(shared);
@@ -183,7 +221,18 @@ export function buildNameIndex(dir: string, log: (msg: string) => void = () => {
     idx.bytes(f);
   }
   writeFileSync(join(dir, NAMES_INDEX_FILE), idx.view());
-  return { terms: nTerms, postings: nPairs, dict_blocks: nBlocks };
+  return { terms: nTerms, postings: nPairs, dict_blocks: nBlocks, ...(anyImportance ? { champions: CHAMPIONS } : {}) };
+}
+
+/** The CHAMPIONS most important tiles of a term's posting run [start, end), ascending by tile id. Unranked tiles never qualify. */
+function champions(tiles: Uint32Array, imps: Uint8Array, start: number, end: number): Array<{ tile: number; importance: number }> {
+  const top: Array<{ tile: number; importance: number }> = [];
+  for (let i = start; i < end; i++) if (imps[i] > 0) top.push({ tile: tiles[i], importance: imps[i] });
+  if (top.length > CHAMPIONS) {
+    top.sort((a, b) => b.importance - a.importance || a.tile - b.tile);
+    top.length = CHAMPIONS;
+  }
+  return top.sort((a, b) => a.tile - b.tile);
 }
 
 /** Builds the index for a finished build directory and records it in meta.json. */

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ChunkedStore } from "../src/shared/chunked";
+import { writeImportanceFile } from "../src/builder/importance";
 import { PlacesStore, QueryError } from "../src/shared/query";
 import { FsStore } from "./fs-store";
 
@@ -202,5 +203,64 @@ describe("built dataset", () => {
       const some = (await store.nearby(near)).places[0];
       expect(await chunked.get(some.id)).toEqual(await store.get(some.id));
     });
+  });
+});
+
+describe("importance and champion lists", () => {
+  const root2 = mkdtempSync(join(tmpdir(), "osm-places-rank-"));
+  let ranked: PlacesStore;
+  let plain: PlacesStore;
+  // 100 cafes with the same name word, each in its own z15 tile (more than the 40 an unlocated search reads);
+  // three are linked to Wikidata items with 150, 20 and 2 Wikipedia articles.
+  const LINKED: Record<number, string> = { 97: "Q9001", 61: "Q9002", 3: "Q9003" };
+
+  beforeAll(() => {
+    const nodes = Array.from({ length: 100 }, (_, i) => {
+      const wd = LINKED[i] ? `<tag k="wikidata" v="${LINKED[i]}"/>` : "";
+      return `<node id="${1000 + i}" version="1" lat="${(40 + i * 0.03).toFixed(4)}" lon="-100"><tag k="amenity" v="cafe"/><tag k="name" v="Springfield Cafe ${i}"/>${wd}</node>`;
+    });
+    writeFileSync(join(root2, "cafes.osm"), `<osm version="0.6">\n${nodes.join("\n")}\n</osm>\n`);
+    execFileSync("osmium", ["cat", join(root2, "cafes.osm"), "-o", join(root2, "cafes.osm.pbf"), "--output-header=osmosis_replication_timestamp=2026-12-07T00:00:00Z"]);
+    const counts = new Uint8Array(10_000);
+    counts[9001] = 150;
+    counts[9002] = 20;
+    counts[9003] = 2;
+    writeImportanceFile(join(root2, "importance.bin"), counts);
+    const build = (out: string, extra: string[]) =>
+      execFileSync("npx", ["tsx", "src/builder/build.ts", "--input", join(root2, "cafes.osm.pbf"), "--out", join(root2, out), "--work", join(root2, `work-${out}`), "--version", "v1", ...extra], { stdio: "ignore" });
+    build("ranked", ["--importance", join(root2, "importance.bin")]);
+    build("plain", []);
+    for (const d of ["ranked", "plain"]) writeFileSync(join(root2, d, "current.json"), JSON.stringify({ version: "v1" }));
+    ranked = new PlacesStore(new FsStore(root2), "ranked");
+    plain = new PlacesStore(new FsStore(root2), "plain");
+  }, 90_000);
+  afterAll(() => rmSync(root2, { recursive: true, force: true }));
+
+  it("stores importance on linked places only, and records champions in meta", async () => {
+    const all = (await ranked.search({ q: "springfield cafe", lat: 41.5, lon: -100, limit: 100 })).places;
+    expect(all).toHaveLength(100);
+    const imp = Object.fromEntries(all.filter((p) => p.importance).map((p) => [p.name, p.importance]));
+    expect(Object.keys(imp).sort()).toEqual(["Springfield Cafe 3", "Springfield Cafe 61", "Springfield Cafe 97"]);
+    expect(imp["Springfield Cafe 97"]).toBeGreaterThan(imp["Springfield Cafe 61"]!);
+    expect(imp["Springfield Cafe 61"]).toBeGreaterThan(imp["Springfield Cafe 3"]!);
+    expect((await ranked.meta()).search?.champions).toBeGreaterThan(0);
+    expect((await plain.meta()).search?.champions).toBeUndefined();
+  });
+
+  it("finds the important places first when no location is given", async () => {
+    const top = (await ranked.search({ q: "springfield", limit: 3 })).places.map((p) => p.name);
+    expect(top).toEqual(["Springfield Cafe 97", "Springfield Cafe 61", "Springfield Cafe 3"]);
+  });
+
+  it("still answers on an index without champions", async () => {
+    const first = (await plain.search({ q: "springfield", limit: 3 })).places.map((p) => p.name);
+    expect(first).toHaveLength(3);
+    // Without champions the 40 tiles read are arbitrary, so the important cafes do not come first.
+    expect(first).not.toEqual(["Springfield Cafe 97", "Springfield Cafe 61", "Springfield Cafe 3"]);
+  });
+
+  it("leaves located search ordered by distance", async () => {
+    const r = await ranked.search({ q: "springfield", lat: 40.0, lon: -100, limit: 3 });
+    expect(r.places.map((p) => p.name)).toEqual(["Springfield Cafe 0", "Springfield Cafe 1", "Springfield Cafe 2"]);
   });
 });

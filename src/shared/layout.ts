@@ -35,7 +35,7 @@ export interface BuildMeta {
   tiles: number;
   id_blocks: number;
   /** Present when the dataset has a name search index (names.*). Additive: FORMAT is unchanged. */
-  search?: { terms: number; postings: number; dict_blocks: number };
+  search?: { terms: number; postings: number; dict_blocks: number; champions?: number };
   bounds: [number, number, number, number] | null;
   attribution: string;
 }

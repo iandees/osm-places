@@ -112,9 +112,13 @@ test/         unit tests, end-to-end pipeline tests
 ## Not done yet / next steps
 
 - **Admin areas for addresses**: many POIs lack `addr:city`/`addr:country`. A point-in-polygon pass against admin boundaries at build time would fill these in.
-- **Name search ranking without a location:** results for common names are an arbitrary sample. An importance signal (wikidata, place rank) stored per tile and used to order candidate tiles would fix that.
+- **Importance covers only Wikidata-linked places** (about a fifth of places in the Netherlands, mostly through brands). Among unlinked places an unlocated name search is still an arbitrary sample.
 - **Typo tolerance** in name search, and infix matches (`burg` in `hamburger`): the index is word-prefix only.
 - **Linear features**: only points and areas are kept. Unclosed ways (e.g. a named running track mapped as a line) are skipped.
 - **Minutely or daily diffs**: the format is rebuild-oriented. Weekly full rebuilds are the intended update path.
 
 Data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright). If your app shows this data, it must show attribution.
+
+## Importance
+
+`importance` (0.01 to 1) is the log-scaled count of Wikipedia articles about a place's `wikidata` item, taken from the official Wikimedia `wb_items_per_site` dump (half that for `brand:wikidata`). `npm run build:importance -- --dump <dump.sql.gz> --out importance.bin` makes the table and `build:places --importance importance.bin` applies it; without the flag places simply have no importance. The name index keeps, for every term in more than 40 tiles, the 40 tiles whose best matching place is most important (a trailer at the end of the posting list, `meta.search.champions`). A search without a location reads those tiles first and breaks ties by importance. A search with a location still ranks by distance.

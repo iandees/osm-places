@@ -61,9 +61,20 @@ if [ "$LIVE" = "$TS" ] && [ "$FORCE" != "1" ]; then
   exit 0
 fi
 
+echo "== $(date -u +%T) wikidata importance"
+# Optional: without the table the build still works, places just get no importance.
+IMPORTANCE=""
+if curl -fsS --retry 8 --retry-delay 5 --retry-all-errors -C - -o $DATA/sitelinks.sql.gz https://dumps.wikimedia.org/wikidatawiki/latest/wikidatawiki-latest-wb_items_per_site.sql.gz \
+   && NODE_OPTIONS=--max-old-space-size=8000 npm run build:importance -- --dump $DATA/sitelinks.sql.gz --out $DATA/importance.bin; then
+  IMPORTANCE="--importance $DATA/importance.bin"
+else
+  echo "WARNING: could not build the importance table; building without importance"
+fi
+rm -f $DATA/sitelinks.sql.gz
+
 echo "== $(date -u +%T) build"
 export NODE_OPTIONS=--max-old-space-size=20000
-npm run build:places -- --input $DATA/planet.osm.pbf --version "$VERSION" --out $DATA/build --work $DATA/work --index-type sparse_file_array
+npm run build:places -- --input $DATA/planet.osm.pbf --version "$VERSION" --out $DATA/build --work $DATA/work --index-type sparse_file_array $IMPORTANCE
 
 echo "== $(date -u +%T) upload"
 npm run upload -- --dir "$DATA/build/$VERSION" --prune-keep "${KEEP:-2}"

@@ -1,6 +1,7 @@
 /** Reader for the name search index (format in names-format.ts). Runs in the Worker and in Node tests. */
 import {
   ByteReader,
+  CHAMPIONS,
   NAMES_DICT_FILE,
   NAMES_INDEX_FILE,
   NAMES_POST_FILE,
@@ -9,6 +10,8 @@ import {
   inRanges,
   overlapsRanges,
   readPostingHeader,
+  splitChampions,
+  type Champion,
 } from "./names-format";
 import type { ObjectStore } from "./query";
 
@@ -37,12 +40,33 @@ export class NameIndex {
   private idx?: Promise<IdxData>;
   private blocks = new Map<number, Promise<TermEntry[]>>();
   private lists = new Map<number, Promise<number[]>>();
+  /** Champions of posting lists read whole so far, by posting offset. */
+  private champs = new Map<number, Champion[]>();
 
   /** `keyOf` maps a file name (names.dict, ...) to its object key. */
   constructor(
     private readonly store: ObjectStore,
     private readonly keyOf: (file: string) => string,
+    /** Whether long posting lists end with a champion trailer (meta.search.champions). */
+    private readonly hasChampions = false,
   ) {}
+
+  /**
+   * Most important tiles of a term, known once its whole list has been read (tiles() with no location window).
+   * Empty for rare terms, for indexes without champions, and before the list was read.
+   */
+  champions(entry: TermEntry): Champion[] {
+    return this.champs.get(entry.postOffset) ?? [];
+  }
+
+  /** The list proper of a whole posting list, remembering its champions. */
+  private whole(entry: TermEntry, buf: Uint8Array): Uint8Array {
+    if (!this.hasChampions || entry.count <= CHAMPIONS) return buf;
+    const { list, champions } = splitChampions(buf);
+    this.champs.set(entry.postOffset, champions);
+    while (this.champs.size > LIST_CACHE) this.champs.delete(this.champs.keys().next().value!);
+    return list;
+  }
 
   private loadIdx(): Promise<IdxData> {
     this.idx ??= this.store.get(this.keyOf(NAMES_INDEX_FILE)).then((buf) => {
@@ -147,7 +171,7 @@ export class NameIndex {
     if (entry.postLength <= POSTING_HEADER_READ) {
       let p = this.lists.get(entry.postOffset);
       if (!p) {
-        p = this.store.getRange(post, entry.postOffset, entry.postLength).then((buf) => decodeWhole(new Uint8Array(buf)));
+        p = this.store.getRange(post, entry.postOffset, entry.postLength).then((buf) => decodeWhole(this.whole(entry, new Uint8Array(buf))));
         this.lists.set(entry.postOffset, p);
         p.catch(() => this.lists.delete(entry.postOffset));
         while (this.lists.size > LIST_CACHE) this.lists.delete(this.lists.keys().next().value!);
@@ -160,7 +184,7 @@ export class NameIndex {
     let header = readPostingHeader(head);
     if (!ranges || !header?.blocks) {
       const whole = header && head.length === entry.postLength ? head : new Uint8Array(await this.store.getRange(post, entry.postOffset, entry.postLength));
-      const all = decodeWhole(whole);
+      const all = decodeWhole(this.whole(entry, whole));
       return ranges ? all.filter((id) => inRanges(ranges, id)) : all;
     }
 

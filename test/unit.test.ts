@@ -8,6 +8,8 @@ import { classify } from "../src/builder/categories";
 import { representativePoint } from "../src/builder/normalize";
 import { Compression, PMTilesWriter } from "../src/builder/pmtiles-writer";
 import { ChunkedStore } from "../src/shared/chunked";
+import { parseQid, placeImportance, scoreFromSitelinks } from "../src/builder/importance";
+import { ByteWriter, CHAMPIONS, splitChampions, writeChampions, writePostingList } from "../src/shared/names-format";
 import { haversineMeters, latToTileY, lonToTileX, tilesCoveringCircle } from "../src/shared/geo";
 import { keyToPlaceId, placeIdToKey } from "../src/shared/place";
 import { normalizeText, textMatcher } from "../src/shared/query";
@@ -287,5 +289,56 @@ describe("ChunkedStore", () => {
     await read(s, 32, 4); // evicts chunk 0
     await read(s, 0, 4);
     expect(inner.rangeReads).toBe(1 + 4);
+  });
+});
+
+describe("importance scores", () => {
+  it("grows with the logarithm of the article count and saturates", () => {
+    expect(scoreFromSitelinks(0)).toBe(0);
+    const s = [1, 5, 20, 100, 200, 5000].map(scoreFromSitelinks);
+    expect(s).toEqual([...s].sort((a, b) => a - b));
+    expect(s[0]).toBeGreaterThanOrEqual(1);
+    expect(s[4]).toBe(100);
+    expect(s[5]).toBe(100);
+  });
+
+  it("parses the first item of a wikidata tag", () => {
+    expect(parseQid("Q42")).toBe(42);
+    expect(parseQid("Q42;Q43")).toBe(42);
+    expect(parseQid("q42")).toBeNull();
+    expect(parseQid("42")).toBeNull();
+    expect(parseQid(undefined)).toBeNull();
+  });
+
+  it("counts a brand item for half and an own item in full", () => {
+    const table: Record<string, number> = { Q1: 80, Q2: 60 };
+    const lookup = (t: string | undefined) => (t ? (table[t] ?? 0) : 0);
+    expect(placeImportance("Q1", undefined, lookup)).toBe(0.8);
+    expect(placeImportance(undefined, "Q2", lookup)).toBe(0.3);
+    expect(placeImportance("Q1", "Q2", lookup)).toBe(0.8);
+    expect(placeImportance("Q9", "Q8", lookup)).toBeUndefined();
+    expect(placeImportance(undefined, undefined, lookup)).toBeUndefined();
+  });
+});
+
+describe("champion trailer", () => {
+  it("round-trips and leaves the list proper untouched", () => {
+    const ids = Array.from({ length: 300 }, (_, i) => 1000 + i * 7);
+    const w = new ByteWriter();
+    writePostingList(w, ids, 0, ids.length);
+    const listLength = w.length;
+    const champs = [
+      { tile: 1007, importance: 3 },
+      { tile: 3000, importance: 100 },
+    ];
+    writeChampions(w, champs);
+    const { list, champions } = splitChampions(w.view().slice());
+    expect(list.length).toBe(listLength);
+    expect(champions).toEqual(champs);
+    const empty = new ByteWriter();
+    writePostingList(empty, ids, 0, ids.length);
+    writeChampions(empty, []);
+    expect(splitChampions(empty.view().slice()).champions).toEqual([]);
+    expect(CHAMPIONS).toBeGreaterThan(0);
   });
 });

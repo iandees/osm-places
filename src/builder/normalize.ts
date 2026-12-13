@@ -2,6 +2,7 @@ import polylabel from "polylabel";
 import type { Address, OsmType, Place } from "../shared/place";
 import { placeId } from "../shared/place";
 import { classify } from "./categories";
+import { placeImportance, type ImportanceLookup } from "./importance";
 
 type Ring = Array<[number, number]>;
 type PolygonCoords = Ring[];
@@ -111,7 +112,7 @@ function bboxOf(polys: PolygonCoords[]): [number, number, number, number] {
   return [round7(w), round7(s), round7(e), round7(n)];
 }
 
-export function normalizeFeature(f: OsmiumFeature): Place | null {
+export function normalizeFeature(f: OsmiumFeature, importance?: ImportanceLookup): Place | null {
   const props = f.properties;
   const type = props["@type"] as OsmType | undefined;
   const osmId = props["@id"] as number | undefined;
@@ -191,5 +192,9 @@ export function normalizeFeature(f: OsmiumFeature): Place | null {
   if (tags["brand:wikidata"]) place.brand_wikidata = tags["brand:wikidata"];
   if (tags.wikidata) place.wikidata = tags.wikidata;
   if (tags.wikipedia) place.wikipedia = tags.wikipedia;
+  if (importance) {
+    const imp = placeImportance(place.wikidata, place.brand_wikidata, importance);
+    if (imp) place.importance = imp;
+  }
   return place;
 }

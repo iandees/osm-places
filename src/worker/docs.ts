@@ -44,6 +44,7 @@ const placeSchema = {
     brand_wikidata: { type: "string" },
     wikidata: { type: "string" },
     wikipedia: { type: "string" },
+    importance: { type: "number", description: "0.01-1: how widely the place (or its brand) is covered on Wikipedia. Absent when unknown. Ranks ambiguous names in search." },
     tags: { type: "object", additionalProperties: { type: "string" }, description: "Raw OSM tags (minus name:*, addr:* and editor bookkeeping)." },
     distance_m: { type: "integer", description: "Only on /nearby results: meters from the query point." },
   },
@@ -321,6 +322,7 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <tr><td><code>address</code></td><td><code>housenumber</code>, <code>street</code>, <code>city</code>, <code>postcode</code>, <code>country</code>, ... when mapped.</td></tr>
 <tr><td><code>phone</code>, <code>website</code>, <code>email</code>, <code>opening_hours</code>, <code>cuisine</code></td><td>When mapped.</td></tr>
 <tr><td><code>brand</code>, <code>brand_wikidata</code>, <code>wikidata</code>, <code>wikipedia</code></td><td>When mapped.</td></tr>
+<tr><td><code>importance</code></td><td>0.01 to 1, from the number of Wikipedia articles about the place's Wikidata item (half that for its brand's item). Only places linked to Wikidata have it. Used to rank <code>/search</code> results without a location.</td></tr>
 <tr><td><code>tags</code></td><td>Raw OSM tags (minus <code>name:*</code>, <code>addr:*</code> and editor notes).</td></tr>
 <tr><td><code>distance_m</code></td><td>Only in <code>/nearby</code>: meters from the query point.</td></tr>
 </table>

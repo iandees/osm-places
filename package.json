@@ -5,6 +5,7 @@
   "scripts": {
     "build:places": "tsx src/builder/build.ts",
     "build:names": "tsx src/builder/name-index.ts",
+    "build:importance": "tsx src/builder/importance.ts",
     "upload": "tsx src/builder/upload.ts",
     "fixture": "tsx scripts/make-fixture.ts",
     "dev": "wrangler dev",

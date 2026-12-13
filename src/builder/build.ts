@@ -32,6 +32,7 @@ import {
 } from "../shared/layout";
 import { placeIdToKey } from "../shared/place";
 import { osmiumFilterExpressions } from "./categories";
+import { loadImportance, type ImportanceLookup } from "./importance";
 import { normalizeFeature, type OsmiumFeature } from "./normalize";
 import { Compression, PMTilesWriter } from "./pmtiles-writer";
 
@@ -47,11 +48,12 @@ const { values: args } = parseArgs({
     "skip-filter": { type: "boolean", default: false },
     "keep-work": { type: "boolean", default: false },
     "max-bucket-mb": { type: "string", default: "256" },
+    importance: { type: "string" },
   },
 });
 
 if (!args.input) {
-  console.error("usage: build.ts --input <file.osm.pbf> [--out build] [--work work] [--zoom 15] [--index-type flex_mem]");
+  console.error("usage: build.ts --input <file.osm.pbf> [--out build] [--work work] [--zoom 15] [--index-type flex_mem] [--importance importance.bin]");
   process.exit(2);
 }
 
@@ -141,15 +143,22 @@ async function exportStage(pbf: string): Promise<{ features: number; places: num
   const child = spawn("osmium", osmiumArgs, { stdio: ["ignore", "pipe", "inherit"] });
   const exited = new Promise<number>((res) => child.on("close", (code) => res(code ?? 1)));
 
+  let importance: ImportanceLookup | undefined;
+  if (args.importance) {
+    importance = loadImportance(resolve(args.importance));
+    log(`loaded importance table ${args.importance}`);
+  } else log("no --importance table: places get no importance and unlocated name search stays unranked");
   let features = 0;
   let places = 0;
+  let ranked = 0;
   const bounds: Bounds = [Infinity, Infinity, -Infinity, -Infinity];
   const shift = zoom - bucketZoom;
   for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
     if (!line) continue;
     features++;
     if (features % 1_000_000 === 0) log(`  ${features.toLocaleString()} features, ${places.toLocaleString()} places`);
-    const place = normalizeFeature(JSON.parse(line) as OsmiumFeature);
+    const place = normalizeFeature(JSON.parse(line) as OsmiumFeature, importance);
+    if (place?.importance) ranked++;
     if (!place) continue;
     places++;
     if (place.lon < bounds[0]) bounds[0] = place.lon;
@@ -165,7 +174,7 @@ async function exportStage(pbf: string): Promise<{ features: number; places: num
   spiller.flushAll();
   const code = await exited;
   if (code !== 0) throw new Error(`osmium export exited with ${code}`);
-  log(`exported ${features.toLocaleString()} features -> ${places.toLocaleString()} places`);
+  log(`exported ${features.toLocaleString()} features -> ${places.toLocaleString()} places (${ranked.toLocaleString()} with importance)`);
   return { features, places, bounds };
 }
 

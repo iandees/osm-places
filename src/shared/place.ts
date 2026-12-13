@@ -33,6 +33,8 @@ export interface Place {
   brand_wikidata?: string;
   wikidata?: string;
   wikipedia?: string;
+  /** 0.01-1: how widely the place (or its brand) is documented on Wikipedia. Absent when unknown. Used to rank ambiguous names. */
+  importance?: number;
   /** Raw OSM tags, minus name:*, addr:* (see names/address) and editor bookkeeping such as source/note/fixme. */
   tags: Record<string, string>;
 }

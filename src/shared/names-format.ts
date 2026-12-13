@@ -15,6 +15,10 @@
  *                 else: varint nBlocks, per block { varint first-id delta from previous block's first, varint body bytes },
  *                       then the bodies: each block's (count - 1) varint deltas after its first id.
  *               The header lets a reader fetch only the blocks overlapping a location window.
+ *               Lists of more than CHAMPIONS tiles may end with a champion trailer (meta.search.champions says so):
+ *                 varint k, then k x { varint tile-id delta, u8 importance 1..100 } for the k tiles whose best matching
+ *                 place is most important (ascending tile id), then u16le byte length of all of that. Older readers
+ *                 stop at the end of the list proper and never see it.
  */
 import { normalizeText } from "./text";
 
@@ -27,6 +31,8 @@ export const POSTING_BLOCK_IDS = 256;
 /** How much of a long posting list is read up front to get its block table. */
 export const POSTING_HEADER_READ = 16384;
 export const MAX_TERM_CHARS = 48;
+/** Most important tiles kept per term, for terms in more tiles than this. */
+export const CHAMPIONS = 40;
 
 // ---------- varints ----------
 
@@ -192,6 +198,43 @@ export function writePostingList(w: ByteWriter, ids: ArrayLike<number>, start: n
     w.varint(bodies[b].length);
   }
   for (const b of bodies) w.bytes(b);
+}
+
+export interface Champion {
+  tile: number;
+  /** 1..100 */
+  importance: number;
+}
+
+/** Appends a champion trailer for `items` (ascending tile id). */
+export function writeChampions(w: ByteWriter, items: ReadonlyArray<Champion>) {
+  const start = w.length;
+  w.varint(items.length);
+  let prev = 0;
+  for (const c of items) {
+    w.varint(c.tile - prev);
+    w.u8(c.importance);
+    prev = c.tile;
+  }
+  const len = w.length - start;
+  w.u8(len & 255);
+  w.u8(len >> 8);
+}
+
+/** Splits a posting list that carries a champion trailer into the list proper and the champions. */
+export function splitChampions(buf: Uint8Array): { list: Uint8Array; champions: Champion[] } {
+  const len = buf[buf.length - 2] | (buf[buf.length - 1] << 8);
+  const start = buf.length - 2 - len;
+  if (start < 0) throw new Error("corrupt champion trailer");
+  const r = new ByteReader(buf.subarray(start, buf.length - 2));
+  const k = r.varint();
+  const champions: Champion[] = [];
+  let tile = 0;
+  for (let i = 0; i < k; i++) {
+    tile += r.varint();
+    champions.push({ tile, importance: r.bytes(1)[0] });
+  }
+  return { list: buf.subarray(0, start), champions };
 }
 
 // ---------- decoding (Worker) ----------

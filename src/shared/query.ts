@@ -244,7 +244,7 @@ export class PlacesStore {
     const ds = await this.dataset();
     if (!ds.meta.search) await this.refreshMeta(ds); // an index may have been added to this version since it was loaded
     if (!ds.meta.search) throw new QueryError(`Dataset ${ds.version} has no name search index`, 503);
-    const names = (ds.names ??= new NameIndex(this.store, (f) => this.key(ds.version, f)));
+    const names = (ds.names ??= new NameIndex(this.store, (f) => this.key(ds.version, f), !!ds.meta.search.champions));
     const version = ds.version;
 
     // Resolve every term to the index entries it stands for; a missing term means no place can match.
@@ -276,6 +276,10 @@ export class PlacesStore {
       let candidates = perTerm[0];
       for (let i = 1; i < perTerm.length && candidates.length; i++) candidates = intersectSorted(candidates, perTerm[i]);
       candidates = candidates.filter((id) => !seen.has(id));
+
+      // No location to prefer: read the tiles holding the most important matches first, not an arbitrary few.
+      // Only tiles that are champions of some query term are known to be important; the rest follow in id order.
+      if (!located) candidates = rankByImportance(candidates, resolved, names);
 
       if (located) {
         const dist = new Map(candidates.map((id) => [id, haversineMeters(lat!, lon!, ...tileCenter(id))]));
@@ -315,6 +319,7 @@ export class PlacesStore {
       (a, b) =>
         b.score - a.score ||
         (a.place.distance_m ?? 0) - (b.place.distance_m ?? 0) ||
+        (b.place.importance ?? 0) - (a.place.importance ?? 0) ||
         a.place.name.length - b.place.name.length ||
         (a.place.id < b.place.id ? -1 : 1),
     );
@@ -369,6 +374,22 @@ export class PlacesStore {
     }
     return null;
   }
+}
+
+/** `candidates` (ascending tile ids) with the tiles that are champions of a query term moved to the front, best first. */
+function rankByImportance(candidates: number[], resolved: TermEntry[][], names: NameIndex): number[] {
+  const best = new Map<number, number>();
+  for (const entries of resolved) {
+    for (const e of entries) {
+      for (const c of names.champions(e)) if (c.importance > (best.get(c.tile) ?? 0)) best.set(c.tile, c.importance);
+    }
+  }
+  if (!best.size) return candidates;
+  const top: number[] = [];
+  const rest: number[] = [];
+  for (const id of candidates) (best.has(id) ? top : rest).push(id);
+  top.sort((a, b) => best.get(b)! - best.get(a)! || a - b);
+  return top.concat(rest);
 }
 
 function zxyKey(z: number, x: number, y: number): number {
