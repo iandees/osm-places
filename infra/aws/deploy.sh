@@ -19,6 +19,8 @@ deploy)
   "${AWS[@]}" cloudformation deploy --stack-name $STACK --template-file infra/aws/update-stack.yml \
     --capabilities CAPABILITY_IAM --tags Project=osm-places --parameter-overrides "VpcId=$VPC" --no-fail-on-empty-changeset
   BUCKET=$(out Bucket)
+  # CloudFormation doesn't propagate the stack tag to the launch template, so tag it directly.
+  "${AWS[@]}" ec2 create-tags --resources "$(out LaunchTemplateId)" --tags Key=Project,Value=osm-places
   git archive --format=tar.gz HEAD | "${AWS[@]}" s3 cp - "s3://$BUCKET/builder/repo.tgz" --quiet
   "${AWS[@]}" s3 cp infra/aws/run-build.sh "s3://$BUCKET/builder/run-build.sh" --quiet
   echo "published builder code from $(git rev-parse --short HEAD) to s3://$BUCKET/builder/"
