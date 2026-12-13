@@ -15,6 +15,7 @@ import { createReadStream, appendFileSync, existsSync, mkdirSync, readdirSync, r
 import { join, resolve, basename } from "node:path";
 import { createInterface } from "node:readline";
 import { gzipSync } from "node:zlib";
+import { addNameIndex } from "./name-index";
 import { parseArgs } from "node:util";
 import { tileIdToZxy, zxyToTileId } from "pmtiles";
 import { latToTileY, lonToTileX } from "../shared/geo";
@@ -321,6 +322,8 @@ async function main() {
     ...stats,
   };
   writeFileSync(join(outDir, META_FILE), JSON.stringify(meta, null, 2) + "\n");
+  log("building name search index");
+  meta.search = addNameIndex(outDir, log);
   if (!args["keep-work"]) rmSync(workDir, { recursive: true, force: true });
 
   const size = readdirSync(outDir).reduce((sum, f) => sum + statSync(join(outDir, f)).size, 0);

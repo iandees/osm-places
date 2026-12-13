@@ -45,6 +45,7 @@ Areas (closed ways and multipolygon relations) get a representative point: the c
 | Endpoint | |
 |---|---|
 | `GET /v1/places/nearby?lat=&lon=` | Optional: `radius` (m, default 250, max 2000), `limit` (default 20, max 100), `q` (text; accent- and case-insensitive; matches names in every language, alt names and brand), `category` (comma-separated categories and/or groups). Sorted by text-match quality, then distance. Each result has `distance_m`. |
+| `GET /v1/places/search?q=` | Name search over the whole planet. Optional `lat`+`lon` (prefer nearby: searches outward in rings, stops at `limit`), `limit` (default 20, max 100), `category`. Every word of `q` must match a name, brand, alt or localized name; the last word is a prefix unless `q` ends in a space. Needs the `names.*` index (built by `build:places`, or `npm run build:names -- --dir build/<v>`). |
 | `GET /v1/places/:id` | `n123` / `w456` / `r789`. 404 if it isn't (or is no longer) a place. |
 | `GET /v1/meta` | Dataset version, build time, source timestamp, counts. |
 
@@ -111,7 +112,8 @@ test/         unit tests, end-to-end pipeline tests
 ## Not done yet / next steps
 
 - **Admin areas for addresses**: many POIs lack `addr:city`/`addr:country`. A point-in-polygon pass against admin boundaries at build time would fill these in.
-- **Global name search** ("Louvre" from anywhere): `nearby` with `q` covers check-ins. A global search needs a separate index (for example a prefix-sharded name index on R2, or D1/Vectorize).
+- **Name search ranking without a location:** results for common names are an arbitrary sample. An importance signal (wikidata, place rank) stored per tile and used to order candidate tiles would fix that.
+- **Typo tolerance** in name search, and infix matches (`burg` in `hamburger`): the index is word-prefix only.
 - **Linear features**: only points and areas are kept. Unclosed ways (e.g. a named running track mapped as a line) are skipped.
 - **Minutely or daily diffs**: the format is rebuild-oriented. Weekly full rebuilds are the intended update path.
 

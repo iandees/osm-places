@@ -3,7 +3,8 @@
  *
  *   GET /v1/places/nearby?lat=..&lon=..[&radius=250][&limit=20][&q=coffee][&category=cafe,food_drink]
  *   GET /v1/places/:id          e.g. /v1/places/n1234567, /v1/places/w89, /v1/places/r42
- *   /nearby and /:id return GeoJSON by default; format=json gives the plain place objects.
+ *   GET /v1/places/search?q=..[&lat=..&lon=..][&limit=20][&category=..]   name search, optional location preference
+ *   /nearby, /search and /:id return GeoJSON by default; format=json gives the plain place objects.
  *   GET /v1/meta                dataset version, build time, counts
  *   GET /                       API docs (HTML); /openapi.json is the spec. Both are public even when API_TOKEN is set.
  *
@@ -124,6 +125,19 @@ async function route(req: Request, env: Env): Promise<Response> {
       limit: num(p.get("limit")),
       q: p.get("q") ?? undefined,
       categories,
+    });
+    return json(geo ? toFeatureCollection(result.version, result.places) : result, 200, { ...cacheable, ...ct });
+  }
+
+  if (path === "/v1/places/search") {
+    const p = url.searchParams;
+    if (!p.get("q")?.trim()) throw new QueryError("q is required");
+    const result = await places.search({
+      q: p.get("q")!,
+      lat: num(p.get("lat")),
+      lon: num(p.get("lon")),
+      limit: num(p.get("limit")),
+      categories: (p.get("category") ?? "").split(",").map((s) => s.trim()).filter(Boolean),
     });
     return json(geo ? toFeatureCollection(result.version, result.places) : result, 200, { ...cacheable, ...ct });
   }

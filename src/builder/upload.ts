@@ -33,11 +33,12 @@ const { values: args } = parseArgs({
     prefix: { type: "string", default: "places" },
     target: { type: "string", default: "r2" },
     "no-activate": { type: "boolean", default: false },
+    only: { type: "string" },
     "prune-keep": { type: "string" },
   },
 });
 if (!args.dir) {
-  console.error("usage: upload.ts --dir build/<version> [--bucket osm-places] [--prefix places] [--target r2|local] [--no-activate]");
+  console.error("usage: upload.ts --dir build/<version> [--bucket osm-places] [--prefix places] [--target r2|local] [--no-activate] [--only names.idx,names.dict,names.post]");
   process.exit(2);
 }
 
@@ -48,8 +49,10 @@ const version = meta.version;
 const bucket = args.bucket!;
 const prefix = args.prefix!.replace(/\/+$/, "");
 // meta.json last among the data files: its presence marks a complete version.
+// --only a,b uploads just those files (meta.json is always included), e.g. to add names.* to a live version.
+const only = args.only ? new Set([...args.only.split(",").map((f) => f.trim()), META_FILE]) : null;
 const files = readdirSync(dir)
-  .filter((f) => statSync(join(dir, f)).isFile())
+  .filter((f) => statSync(join(dir, f)).isFile() && (!only || only.has(f)))
   .sort((a, b) => Number(a === META_FILE) - Number(b === META_FILE));
 
 const contentType = (f: string) =>

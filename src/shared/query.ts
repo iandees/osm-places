@@ -1,5 +1,7 @@
 import { PMTiles, SharedPromiseCache, tileIdToZxy, type Source } from "pmtiles";
-import { haversineMeters, tilesCoveringCircle } from "./geo";
+import { haversineMeters, tileCenter, tileIdRangesCoveringCircle, tilesCoveringCircle, worldTileRange } from "./geo";
+import { NameIndex, intersectSorted, unionSorted, type TermEntry } from "./names";
+import { queryTerms } from "./names-format";
 import {
   CURRENT_FILE,
   FORMAT,
@@ -13,6 +15,9 @@ import {
   type CurrentPointer,
 } from "./layout";
 import { placeIdToKey, type Place } from "./place";
+import { normalizeText } from "./text";
+
+export { normalizeText };
 
 /** Minimal object storage interface: implemented over R2 in the Worker and over files in tests. */
 export interface ObjectStore {
@@ -36,6 +41,28 @@ export interface NearbyQuery {
 
 export type PlaceWithDistance = Place & { distance_m: number };
 
+export interface SearchQuery {
+  /** Words to find in names, alt names, brand and localized names. The last word may be a prefix. */
+  q: string;
+  /** Optional location preference; both or neither. Nearer matches win, and far ones are found only if needed. */
+  lat?: number;
+  lon?: number;
+  limit?: number;
+  categories?: string[];
+}
+
+export type SearchResult = Place & { distance_m?: number };
+
+export const SEARCH_DEFAULT_LIMIT = 20;
+export const SEARCH_MAX_LIMIT = 100;
+/** Widening search windows around the location; after the last, the whole world. */
+export const SEARCH_RINGS_M = [2_000, 10_000, 50_000, 250_000, 1_500_000];
+/** Tiles read per search, across all rings. */
+const SEARCH_MAX_TILES = 160;
+const SEARCH_MAX_TILES_UNLOCATED = 40;
+const SEARCH_TILE_BATCH = 20;
+const PREFIX_EXPANSIONS = 16;
+
 export const NEARBY_DEFAULT_RADIUS = 250;
 export const NEARBY_MAX_RADIUS = 2000;
 export const NEARBY_DEFAULT_LIMIT = 20;
@@ -56,6 +83,8 @@ interface Dataset {
   archive: PMTiles;
   tiles: Map<number, Promise<Place[]>>;
   idIndex?: Promise<Float64Array>;
+  names?: NameIndex;
+  metaCheckedAt?: number;
 }
 
 export interface PlacesStoreOptions {
@@ -125,6 +154,14 @@ export class PlacesStore {
     return { version, meta, archive, tiles: new Map() };
   }
 
+  private async refreshMeta(ds: Dataset): Promise<void> {
+    const now = Date.now();
+    if (ds.metaCheckedAt !== undefined && now - ds.metaCheckedAt < 30_000) return;
+    ds.metaCheckedAt = now;
+    const buf = await this.store.get(this.key(ds.version, META_FILE));
+    if (buf) ds.meta = JSON.parse(new TextDecoder().decode(buf)) as BuildMeta;
+  }
+
   async meta(): Promise<BuildMeta> {
     return (await this.dataset()).meta;
   }
@@ -181,6 +218,105 @@ export class PlacesStore {
     return { version: ds.version, places: hits.slice(0, limit).map((h) => h.place) };
   }
 
+  /**
+   * Name search. Terms are looked up in the name index to find the tiles that can hold a match, tiles are
+   * read nearest-first in widening rings around the optional location, and the text matcher verifies places.
+   * Without a location, rare names work well but results for common names are arbitrary.
+   */
+  async search(query: SearchQuery): Promise<{ version: string; places: SearchResult[] }> {
+    const { lat, lon } = query;
+    const located = lat !== undefined || lon !== undefined;
+    if (located) {
+      if (lat === undefined || lon === undefined) throw new QueryError("lat and lon must be given together");
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90) throw new QueryError("lat must be between -90 and 90");
+      if (!Number.isFinite(lon) || lon < -180 || lon > 180) throw new QueryError("lon must be between -180 and 180");
+    }
+    const limit = query.limit ?? SEARCH_DEFAULT_LIMIT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > SEARCH_MAX_LIMIT)
+      throw new QueryError(`limit must be an integer between 1 and ${SEARCH_MAX_LIMIT}`);
+    const terms = queryTerms(query.q ?? "");
+    if (!terms.length) throw new QueryError("q needs at least one word of two or more characters");
+
+    const ds = await this.dataset();
+    if (!ds.meta.search) await this.refreshMeta(ds); // an index may have been added to this version since it was loaded
+    if (!ds.meta.search) throw new QueryError(`Dataset ${ds.version} has no name search index`, 503);
+    const names = (ds.names ??= new NameIndex(this.store, (f) => this.key(ds.version, f)));
+    const version = ds.version;
+
+    // Resolve every term to the index entries it stands for; a missing term means no place can match.
+    const resolved: TermEntry[][] = [];
+    for (const t of terms) {
+      const entries = t.prefix ? await names.expand(t.text, PREFIX_EXPANSIONS) : [await names.lookup(t.text)].filter((e): e is TermEntry => !!e);
+      if (!entries.length) return { version, places: [] };
+      resolved.push(entries);
+    }
+
+    const matcher = textMatcher(query.q);
+    const cats = query.categories?.length ? new Set(query.categories) : null;
+    const zoom = ds.meta.zoom;
+    const seen = new Set<number>();
+    const hits: Array<{ place: SearchResult; score: number }> = [];
+    let budget = located ? SEARCH_MAX_TILES : SEARCH_MAX_TILES_UNLOCATED;
+
+    const windows: Array<ReadonlyArray<readonly [number, number]> | null> = located
+      ? [...SEARCH_RINGS_M.map((r) => tileIdRangesCoveringCircle(lat!, lon!, r, zoom)), null]
+      : [null];
+    for (const ranges of windows) {
+      // A window that is the whole world needs no filtering.
+      const world = worldTileRange(zoom);
+      const filter = ranges && !(ranges.length === 1 && ranges[0][0] <= world[0] && ranges[0][1] >= world[1]) ? ranges : null;
+      const perTerm = await Promise.all(
+        resolved.map(async (entries) => unionSorted(await Promise.all(entries.map((e) => names.tiles(e, filter))))),
+      );
+      perTerm.sort((a, b) => a.length - b.length);
+      let candidates = perTerm[0];
+      for (let i = 1; i < perTerm.length && candidates.length; i++) candidates = intersectSorted(candidates, perTerm[i]);
+      candidates = candidates.filter((id) => !seen.has(id));
+
+      if (located) {
+        const dist = new Map(candidates.map((id) => [id, haversineMeters(lat!, lon!, ...tileCenter(id))]));
+        candidates.sort((a, b) => dist.get(a)! - dist.get(b)!);
+      }
+      candidates = candidates.slice(0, budget);
+      let read = 0;
+      const step = Math.min(SEARCH_TILE_BATCH, Math.max(4, limit));
+      for (let i = 0; i < candidates.length; i += step) {
+        // Located: nearest tiles come first, so once there are enough hits the rest can only be farther away.
+        // Unlocated: any tiles will do.
+        if (hits.length >= limit) break;
+        const batch = candidates.slice(i, i + step);
+        const tiles = await Promise.all(
+          batch.map((id) => {
+            const [z, x, y] = tileIdToZxy(id);
+            return this.tile(ds, z, x, y, zxyKey(z, x, y));
+          }),
+        );
+        read += batch.length;
+        for (const places of tiles) {
+          for (const place of places) {
+            if (cats && !cats.has(place.category) && !cats.has(place.group)) continue;
+            const score = matcher(place);
+            if (!score) continue;
+            const out: SearchResult = located ? { ...place, distance_m: Math.round(haversineMeters(lat!, lon!, place.lat, place.lon)) } : place;
+            hits.push({ place: out, score });
+          }
+        }
+      }
+      for (const id of candidates.slice(0, read)) seen.add(id);
+      budget -= read;
+      if (hits.length >= limit || budget <= 0) break;
+    }
+
+    hits.sort(
+      (a, b) =>
+        b.score - a.score ||
+        (a.place.distance_m ?? 0) - (b.place.distance_m ?? 0) ||
+        a.place.name.length - b.place.name.length ||
+        (a.place.id < b.place.id ? -1 : 1),
+    );
+    return { version, places: hits.slice(0, limit).map((h) => h.place) };
+  }
+
   async get(placeId: string): Promise<{ version: string; place: Place | null }> {
     const key = placeIdToKey(placeId);
     if (key === null) throw new QueryError("id must look like n123, w456 or r789");
@@ -234,15 +370,6 @@ export class PlacesStore {
 function zxyKey(z: number, x: number, y: number): number {
   // Unique per (z, x, y) for z <= 20; only used as an in-memory cache key.
   return (z * 2 ** 21 + x) * 2 ** 21 + y;
-}
-
-export function normalizeText(s: string): string {
-  return s
-    .normalize("NFKD")
-    .replace(/\p{M}+/gu, "")
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
 }
 
 /**

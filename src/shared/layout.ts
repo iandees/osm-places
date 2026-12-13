@@ -9,6 +9,8 @@
  *       Sorted fixed-width records: float64 key (placeIdToKey) + uint32 PMTiles tile id, little-endian.
  *   <prefix>/<version>/ids.idx
  *       float64 first key of every block of ID_BLOCK_RECORDS records in ids.bin.
+ *   <prefix>/<version>/names.idx, names.dict, names.post   (optional; present when meta.search is set)
+ *       Name search index: term -> tile ids. See names-format.ts.
  */
 
 export const FORMAT = "osm-places/1";
@@ -32,6 +34,8 @@ export interface BuildMeta {
   places: number;
   tiles: number;
   id_blocks: number;
+  /** Present when the dataset has a name search index (names.*). Additive: FORMAT is unchanged. */
+  search?: { terms: number; postings: number; dict_blocks: number };
   bounds: [number, number, number, number] | null;
   attribution: string;
 }

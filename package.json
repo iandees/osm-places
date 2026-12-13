@@ -4,6 +4,7 @@
   "description": "OpenStreetMap places/POIs as tiled archives on R2, queried from a Cloudflare Worker",
   "scripts": {
     "build:places": "tsx src/builder/build.ts",
+    "build:names": "tsx src/builder/name-index.ts",
     "upload": "tsx src/builder/upload.ts",
     "fixture": "tsx scripts/make-fixture.ts",
     "dev": "wrangler dev",

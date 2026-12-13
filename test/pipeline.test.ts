@@ -131,4 +131,60 @@ describe("built dataset", () => {
       expect(readFileSync(join(root, "split", "v1", f)).equals(readFileSync(join(root, "places", "v1", f)))).toBe(true);
     }
   }, 60_000);
+
+  describe("name search", () => {
+    const names = (r: { places: { name: string }[] }) => r.places.map((p) => p.name);
+
+    it("records the index in meta", async () => {
+      expect((await store.meta()).search).toMatchObject({ terms: expect.any(Number) });
+    });
+
+    it("finds by whole word, prefix of the last word, and alt name", async () => {
+      expect(names(await store.search({ q: "bakery" }))).toEqual(["Tartine Bakery"]);
+      expect(names(await store.search({ q: "tartine bak" }))).toEqual(["Tartine Bakery"]);
+      expect(names(await store.search({ q: "tart" }))).toEqual(["Tartine Bakery"]);
+    });
+
+    it("treats a trailing space as a finished word", async () => {
+      expect((await store.search({ q: "tart " })).places).toEqual([]);
+      expect(names(await store.search({ q: "tartine " }))).toEqual(["Tartine Bakery"]);
+    });
+
+    it("ignores accents and case, and matches names in other languages", async () => {
+      expect(names(await store.search({ q: "CAFE UMLAUT" }))).toEqual(["Café Ümlaut"]);
+      expect(names(await store.search({ q: "ブルーボトル" }))).toEqual(["Blue Bottle Coffee"]);
+    });
+
+    it("finds CJK names by character pairs", async () => {
+      expect(names(await store.search({ q: "渋谷" }))).toEqual(["渋谷"]);
+      expect(names(await store.search({ q: "スターバ" }))).toEqual(["スターバックス"]);
+    });
+
+    it("returns nothing for unknown words, and requires every word", async () => {
+      expect((await store.search({ q: "zzzzzz" })).places).toEqual([]);
+      expect((await store.search({ q: "tartine alamo" })).places).toEqual([]);
+    });
+
+    it("prefers nearby matches but still finds faraway ones", async () => {
+      const tokyo = await store.search({ q: "starbucks", lat: 35.66, lon: 139.7 });
+      expect(tokyo.places[0].distance_m).toBeLessThan(1000);
+      const fromSF = await store.search({ q: "starbucks", ...SF });
+      expect(fromSF.places).toHaveLength(1);
+      expect(fromSF.places[0].distance_m).toBeGreaterThan(8_000_000);
+      const noLoc = await store.search({ q: "starbucks" });
+      expect(noLoc.places[0].distance_m).toBeUndefined();
+    });
+
+    it("applies category filters", async () => {
+      expect(names(await store.search({ q: "square", categories: ["museum"] }))).toEqual([]);
+      expect(names(await store.search({ q: "alamo", categories: ["outdoors"] }))).toEqual(["Alamo Square"]);
+    });
+
+    it("validates input", async () => {
+      await expect(store.search({ q: "x" })).rejects.toBeInstanceOf(QueryError);
+      await expect(store.search({ q: "tartine", lat: 10 })).rejects.toThrow(/together/);
+      await expect(store.search({ q: "tartine", lat: 91, lon: 0 })).rejects.toThrow(/lat/);
+      await expect(store.search({ q: "tartine", limit: 0 })).rejects.toThrow(/limit/);
+    });
+  });
 });

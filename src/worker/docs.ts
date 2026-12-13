@@ -1,5 +1,12 @@
 /** API documentation served at `/` (HTML) and `/openapi.json`. Keep in sync with src/worker/index.ts and src/shared/query.ts. */
-import { NEARBY_DEFAULT_LIMIT, NEARBY_DEFAULT_RADIUS, NEARBY_MAX_LIMIT, NEARBY_MAX_RADIUS } from "../shared/query";
+import {
+  NEARBY_DEFAULT_LIMIT,
+  NEARBY_DEFAULT_RADIUS,
+  NEARBY_MAX_LIMIT,
+  NEARBY_MAX_RADIUS,
+  SEARCH_DEFAULT_LIMIT,
+  SEARCH_MAX_LIMIT,
+} from "../shared/query";
 
 const GROUPS = [
   "attraction", "civic", "community", "culture", "education", "finance", "food_drink", "health", "landmark",
@@ -88,6 +95,29 @@ export const openapi = {
           },
           "400": error("Invalid parameters"),
           "503": error("No dataset published"),
+        },
+      },
+    },
+    "/v1/places/search": {
+      get: {
+        summary: "Search places by name",
+        description:
+          "Finds places whose name, brand, alternate or localized name contains every word of `q`; the last word may be a prefix. Give `lat` and `lon` to prefer nearby matches: nearer places are searched first and the search widens (to about 2, 10, 50, 250 and 1500 km, then the world) only until `limit` matches are found.",
+        parameters: [
+          { name: "q", in: "query", required: true, schema: { type: "string" }, example: "albert heij", description: "Words to find. Case- and accent-insensitive. End with a space to say the last word is complete." },
+          { name: "lat", in: "query", schema: { type: "number", minimum: -90, maximum: 90 }, description: "Location preference. Give with `lon`." },
+          { name: "lon", in: "query", schema: { type: "number", minimum: -180, maximum: 180 } },
+          { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: SEARCH_MAX_LIMIT, default: SEARCH_DEFAULT_LIMIT } },
+          { name: "category", in: "query", schema: { type: "string" }, description: "Comma-separated categories and/or groups." },
+          FORMAT_PARAM,
+        ],
+        responses: {
+          "200": {
+            description: "Matches, best first. Each has `distance_m` when a location was given.",
+            content: { "application/geo+json": { schema: { $ref: "#/components/schemas/FeatureCollection" } } },
+          },
+          "400": error("Invalid parameters"),
+          "503": error("Dataset has no name index"),
         },
       },
     },
@@ -213,6 +243,19 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
   ]
 }</code></pre>
 
+<h3><span class="get">GET</span> /v1/places/search</h3>
+<p>Search by name, anywhere in the world, with an optional location preference. A place matches when every word of <code>q</code> appears in its name, brand, alternate name or a localized name; the last word may be unfinished (<code>albert heij</code> finds Albert Heijn). Matching ignores case and accents, and Chinese, Japanese and kana names match by character pairs.</p>
+<table>
+<tr><th>Parameter</th><th>Description</th></tr>
+<tr><td><code>q</code></td><td><b>Required.</b> Words to find. End with a space to mark the last word as complete (<code>tart </code> doesn't match Tartine). Words shorter than 2 characters are ignored for lookup.</td></tr>
+<tr><td><code>lat</code>, <code>lon</code></td><td>Optional, together. Prefer matches near this point (see below).</td></tr>
+<tr><td><code>limit</code></td><td>1&ndash;${SEARCH_MAX_LIMIT}. Default ${SEARCH_DEFAULT_LIMIT}.</td></tr>
+<tr><td><code>category</code>, <code>format</code></td><td>As for <code>/nearby</code>.</td></tr>
+</table>
+<p><b>Location preference.</b> With <code>lat</code> and <code>lon</code>, the search looks near you first (about 2 km), then widens to 10 km, 50 km, 250 km, 1,500 km and finally the whole world, stopping as soon as it has <code>limit</code> matches. Results are ordered by how well the name matches (exact, then prefix, then contains), then by distance, and each carries <code>distance_m</code>. So "Starbucks" in Chicago returns the closest ones, while "Eiffel Tower" from Chicago still finds Paris.</p>
+<p>Without a location, rare names work well, but for common names (<code>starbucks</code>) you get an arbitrary sample of the matches, so pass a location when you have one. Very short unfinished words (two or three letters) are matched against a limited set of the most widespread completions.</p>
+<pre><code>curl '${esc(base)}/places/search?q=albert%20heij&amp;lat=52.3676&amp;lon=4.9041&amp;limit=5'</code></pre>
+
 <h3><span class="get">GET</span> /v1/places/{id}</h3>
 <p>One place by OSM id: <code>n123</code> (node), <code>w456</code> (way) or <code>r789</code> (relation). Returns a GeoJSON <code>Feature</code> (with <code>version</code>), or 404 if the object isn't a place in this dataset version.</p>
 <pre><code>curl '${esc(base)}/places/w94400143'</code></pre>
@@ -243,7 +286,7 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <p>Groups: ${GROUPS.map((g) => `<code>${g}</code>`).join(" ")}.</p>
 
 <h2 id="geojson">Response format</h2>
-<p><code>/nearby</code> and <code>/places/{id}</code> return GeoJSON (<code>application/geo+json</code>): a <code>FeatureCollection</code> with a top-level <code>version</code>, or a single <code>Feature</code> with <code>version</code>. Each feature has the OSM id as its <code>id</code>, a <code>Point</code> geometry (<code>[lon, lat]</code>), a <code>bbox</code> for areas, and every other place field in <code>properties</code>. Pass <code>format=json</code> for plain place objects instead: <code>{"version", "places": [...]}</code> or <code>{"version", "place"}</code>, with <code>id</code>, <code>lat</code>, <code>lon</code> and <code>bbox</code> as top-level fields.</p>
+<p><code>/nearby</code>, <code>/search</code> and <code>/places/{id}</code> return GeoJSON (<code>application/geo+json</code>): a <code>FeatureCollection</code> with a top-level <code>version</code>, or a single <code>Feature</code> with <code>version</code>. Each feature has the OSM id as its <code>id</code>, a <code>Point</code> geometry (<code>[lon, lat]</code>), a <code>bbox</code> for areas, and every other place field in <code>properties</code>. Pass <code>format=json</code> for plain place objects instead: <code>{"version", "places": [...]}</code> or <code>{"version", "place"}</code>, with <code>id</code>, <code>lat</code>, <code>lon</code> and <code>bbox</code> as top-level fields.</p>
 
 <h2>Errors</h2>
 <p>Errors are JSON, <code>{"error": "message"}</code>. <code>400</code> for invalid parameters, <code>404</code> for an unknown id or route, <code>405</code> for non-GET methods, <code>401</code> if the deployment requires a bearer token, <code>503</code> if no dataset is published.</p>

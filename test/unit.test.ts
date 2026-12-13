@@ -181,3 +181,61 @@ describe("geojson", () => {
     expect(toFeatureCollection("v1", [place])).toMatchObject({ type: "FeatureCollection", version: "v1" });
   });
 });
+
+describe("name index format", () => {
+  it("tokenizes names and queries consistently", async () => {
+    const { indexTerms, queryTerms } = await import("../src/shared/names-format");
+    expect(indexTerms("McDonald's Café-Ümlaut 7")).toEqual(["mcdonald", "cafe", "umlaut"]);
+    expect(indexTerms("東京タワー")).toEqual(["東京", "京タ", "タワ", "ワー"]);
+    expect(queryTerms("cafe um")).toEqual([
+      { text: "cafe", prefix: false },
+      { text: "um", prefix: true },
+    ]);
+    expect(queryTerms("cafe ")).toEqual([{ text: "cafe", prefix: false }]);
+    expect(queryTerms("東京タ")).toEqual([
+      { text: "東京", prefix: false },
+      { text: "京タ", prefix: false },
+    ]);
+    expect(queryTerms("a")).toEqual([]);
+  });
+
+  it("round-trips posting lists, reading only blocks inside a window", async () => {
+    const f = await import("../src/shared/names-format");
+    for (const n of [1, 5, 256, 257, 5000]) {
+      const ids = Array.from({ length: n }, (_, i) => 1_000_000 + i * 37 + (i % 5));
+      const w = new f.ByteWriter();
+      f.writePostingList(w, ids, 0, n);
+      const bytes = w.view();
+      const header = f.readPostingHeader(bytes)!;
+      expect(header.n).toBe(n);
+      const ranges: Array<[number, number]> = [[1_000_000 + 1000 * 37, 1_000_000 + 1200 * 37]];
+      const want = ids.filter((id) => f.inRanges(ranges, id));
+      if (!header.blocks) continue;
+      const got: number[] = [];
+      for (const [i, b] of header.blocks.entries()) {
+        const hi = i + 1 < header.blocks.length ? header.blocks[i + 1].first - 1 : Infinity;
+        if (!f.overlapsRanges(ranges, b.first, hi)) continue;
+        const start = header.bodyStart + b.bodyOffset;
+        f.decodeIds(bytes.subarray(start, start + b.bodyLength), b.count, b.first, ranges, got);
+      }
+      expect(got).toEqual(want);
+    }
+  });
+
+  it("covers every point in a circle with tile id ranges", async () => {
+    const { tileIdRangesCoveringCircle, tileIdFor, worldTileRange } = await import("../src/shared/geo");
+    const { inRanges } = await import("../src/shared/names-format");
+    for (const [lat, lon, r] of [[37.77, -122.42, 2000], [52.37, 4.9, 50_000], [-0.5, 179.9, 250_000], [64, -20, 1_500_000]] as const) {
+      const ranges = tileIdRangesCoveringCircle(lat, lon, r, 15);
+      for (let k = 0; k < 200; k++) {
+        const ang = Math.random() * 2 * Math.PI;
+        const d = Math.sqrt(Math.random()) * r * 0.98;
+        const plat = lat + ((d * Math.cos(ang)) / 111_320);
+        const plon = lon + ((d * Math.sin(ang)) / (111_320 * Math.cos((lat * Math.PI) / 180)));
+        const wrapped = ((plon + 540) % 360) - 180;
+        expect(inRanges(ranges, tileIdFor(wrapped, plat, 15))).toBe(true);
+      }
+    }
+    expect(tileIdRangesCoveringCircle(0, 0, 1e9, 15)).toEqual([worldTileRange(15)]);
+  });
+});
