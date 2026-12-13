@@ -4,9 +4,11 @@
  *   GET /v1/places/nearby?lat=..&lon=..[&radius=250][&limit=20][&q=coffee][&category=cafe,food_drink]
  *   GET /v1/places/:id          e.g. /v1/places/n1234567, /v1/places/w89, /v1/places/r42
  *   GET /v1/meta                dataset version, build time, counts
+ *   GET /                       API docs (HTML); /openapi.json is the spec. Both are public even when API_TOKEN is set.
  *
  * All responses carry the dataset `version` so check-ins can record what they were matched against.
  */
+import { docsHtml, openapi } from "./docs";
 import { PlacesStore, QueryError, type ObjectStore } from "../shared/query";
 
 export interface Env {
@@ -121,7 +123,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/v1/meta") return json(await places.meta(), 200, { "cache-control": "public, max-age=60" });
-  if (path === "" || path === "/healthz") return json({ ok: true });
+  if (path === "/healthz") return json({ ok: true });
   return json({ error: "not_found" }, 404);
 }
 
@@ -130,6 +132,14 @@ export default {
     const cors = corsHeaders(req, env);
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "method_not_allowed" }, 405, cors);
+
+    const { pathname, origin } = new URL(req.url);
+    if (pathname === "/" || pathname === "") {
+      return new Response(docsHtml(origin), {
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=300", ...cors },
+      });
+    }
+    if (pathname === "/openapi.json") return json(openapi, 200, { "cache-control": "public, max-age=300", ...cors });
 
     if (env.API_TOKEN) {
       const auth = req.headers.get("authorization") ?? "";

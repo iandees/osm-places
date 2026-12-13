@@ -1,5 +1,6 @@
 name = "osm-places"
 main = "src/worker/index.ts"
+routes = [{ pattern = "osm-places.mapki.com", custom_domain = true }]
 compatibility_date = "2026-11-01"
 
 [vars]

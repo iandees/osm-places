@@ -1,0 +1,234 @@
+/** API documentation served at `/` (HTML) and `/openapi.json`. Keep in sync with src/worker/index.ts and src/shared/query.ts. */
+import { NEARBY_DEFAULT_LIMIT, NEARBY_DEFAULT_RADIUS, NEARBY_MAX_LIMIT, NEARBY_MAX_RADIUS } from "../shared/query";
+
+const GROUPS = [
+  "attraction", "civic", "community", "culture", "education", "finance", "food_drink", "health", "landmark",
+  "lodging", "nature", "nightlife", "other", "outdoors", "place", "religion", "services", "shopping",
+  "sports_recreation", "transport", "work",
+];
+
+const placeSchema = {
+  type: "object",
+  required: ["id", "name", "category", "group", "osm_tag", "lat", "lon", "tags"],
+  properties: {
+    id: { type: "string", example: "w94400143", description: "OSM reference: n=node, w=way, r=relation." },
+    name: { type: "string", description: "`name`, falling back to `brand`." },
+    names: { type: "object", additionalProperties: { type: "string" }, description: "Localized names by language code (`name:xx`)." },
+    alt_names: { type: "array", items: { type: "string" }, description: "alt_name, short_name, old_name, official_name." },
+    category: { type: "string", example: "cafe" },
+    group: { type: "string", enum: GROUPS, example: "food_drink" },
+    osm_tag: { type: "string", example: "amenity=cafe", description: "The OSM tag the category came from." },
+    lat: { type: "number" },
+    lon: { type: "number" },
+    bbox: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4, description: "[west, south, east, north]; only for places mapped as areas." },
+    address: {
+      type: "object",
+      description: "Present when the place has addr:* tags.",
+      properties: Object.fromEntries(
+        ["housenumber", "street", "unit", "place", "suburb", "city", "district", "state", "province", "postcode", "country", "full"].map((k) => [k, { type: "string" }]),
+      ),
+    },
+    phone: { type: "string" },
+    website: { type: "string" },
+    email: { type: "string" },
+    opening_hours: { type: "string", description: "OSM opening_hours syntax." },
+    cuisine: { type: "array", items: { type: "string" } },
+    brand: { type: "string" },
+    brand_wikidata: { type: "string" },
+    wikidata: { type: "string" },
+    wikipedia: { type: "string" },
+    tags: { type: "object", additionalProperties: { type: "string" }, description: "Raw OSM tags (minus name:*, addr:* and editor bookkeeping)." },
+    distance_m: { type: "integer", description: "Only on /nearby results: meters from the query point." },
+  },
+};
+
+const error = (description: string) => ({
+  description,
+  content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+});
+
+export const openapi = {
+  openapi: "3.0.3",
+  info: {
+    title: "osm-places API",
+    version: "1",
+    description:
+      "Places and points of interest from OpenStreetMap, served from a PMTiles archive on Cloudflare R2. Data © OpenStreetMap contributors, ODbL 1.0.",
+  },
+  servers: [{ url: "/" }],
+  paths: {
+    "/v1/places/nearby": {
+      get: {
+        summary: "Places near a point",
+        description: "Sorted by text-match quality (when `q` is given), then distance.",
+        parameters: [
+          { name: "lat", in: "query", required: true, schema: { type: "number", minimum: -90, maximum: 90 } },
+          { name: "lon", in: "query", required: true, schema: { type: "number", minimum: -180, maximum: 180 } },
+          { name: "radius", in: "query", schema: { type: "number", minimum: 1, maximum: NEARBY_MAX_RADIUS, default: NEARBY_DEFAULT_RADIUS }, description: "Meters." },
+          { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: NEARBY_MAX_LIMIT, default: NEARBY_DEFAULT_LIMIT } },
+          { name: "q", in: "query", schema: { type: "string" }, description: "Text filter. Case- and accent-insensitive; matches names in every language, alt names and brand." },
+          { name: "category", in: "query", schema: { type: "string" }, description: "Comma-separated categories and/or groups, e.g. `cafe,lodging`." },
+        ],
+        responses: {
+          "200": {
+            description: "Matching places",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: { version: { type: "string" }, places: { type: "array", items: { $ref: "#/components/schemas/Place" } } },
+                },
+              },
+            },
+          },
+          "400": error("Invalid parameters"),
+          "503": error("No dataset published"),
+        },
+      },
+    },
+    "/v1/places/{id}": {
+      get: {
+        summary: "A place by OSM id",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", pattern: "^[nwr][0-9]+$" }, example: "w94400143" }],
+        responses: {
+          "200": {
+            description: "The place",
+            content: {
+              "application/json": {
+                schema: { type: "object", properties: { version: { type: "string" }, place: { $ref: "#/components/schemas/Place" } } },
+              },
+            },
+          },
+          "400": error("Malformed id"),
+          "404": error("Not a place in this dataset version"),
+        },
+      },
+    },
+    "/v1/meta": {
+      get: {
+        summary: "Dataset version and counts",
+        responses: { "200": { description: "Build metadata", content: { "application/json": { schema: { $ref: "#/components/schemas/Meta" } } } } },
+      },
+    },
+    "/healthz": { get: { summary: "Liveness check", responses: { "200": { description: '{"ok":true}' } } } },
+  },
+  components: {
+    schemas: {
+      Place: placeSchema,
+      Error: { type: "object", properties: { error: { type: "string" } } },
+      Meta: {
+        type: "object",
+        properties: {
+          format: { type: "string" },
+          version: { type: "string" },
+          built_at: { type: "string", format: "date-time" },
+          source_timestamp: { type: "string" },
+          attribution: { type: "string" },
+          zoom: { type: "integer" },
+          places: { type: "integer" },
+          tiles: { type: "integer" },
+          bounds: { type: "array", items: { type: "number" } },
+        },
+      },
+    },
+    securitySchemes: { bearer: { type: "http", scheme: "bearer" } },
+  },
+};
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+export function docsHtml(origin: string): string {
+  const base = `${origin}/v1`;
+  const ex = `${base}/places/nearby?lat=43.7384&lon=7.4246&radius=500&q=casino&limit=3`;
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>osm-places API</title>
+<style>
+:root{color-scheme:light dark;--fg:#1c1c1e;--bg:#fff;--mut:#666;--line:#ddd;--code:#f4f4f5;--acc:#0b6bcb}
+@media(prefers-color-scheme:dark){:root{--fg:#e8e8ea;--bg:#161618;--mut:#999;--line:#333;--code:#232326;--acc:#6cb2ff}}
+body{font:16px/1.55 system-ui,sans-serif;color:var(--fg);background:var(--bg);margin:0}
+main{max-width:50rem;margin:0 auto;padding:2rem 1.25rem 4rem}
+h1{margin:0 0 .25rem}h2{margin:2.5rem 0 .5rem;padding-top:1rem;border-top:1px solid var(--line)}h3{margin:1.5rem 0 .25rem}
+a{color:var(--acc)}p.lead{color:var(--mut);margin-top:0}
+code,pre{font:13px/1.45 ui-monospace,Menlo,monospace;background:var(--code);border-radius:4px}
+code{padding:.1em .35em}pre{padding:.8rem 1rem;overflow:auto}pre code{padding:0;background:none}
+table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;vertical-align:top;padding:.4rem .6rem;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:600}
+.get{font-weight:700;color:#1a7f37}
+</style></head><body><main>
+<h1>osm-places API</h1>
+<p class="lead">Places and points of interest from OpenStreetMap for the whole planet. Read-only JSON over HTTPS. Base URL: <code>${esc(base)}</code></p>
+
+<h2>Quick start</h2>
+<pre><code>curl '${esc(ex)}'</code></pre>
+<p>Every response includes the dataset <code>version</code>. Machine-readable spec: <a href="/openapi.json">/openapi.json</a>.</p>
+
+<h2>Endpoints</h2>
+
+<h3><span class="get">GET</span> /v1/places/nearby</h3>
+<p>Places within a radius of a point, sorted by text-match quality (when <code>q</code> is given), then by distance.</p>
+<table>
+<tr><th>Parameter</th><th>Description</th></tr>
+<tr><td><code>lat</code>, <code>lon</code></td><td><b>Required.</b> WGS84 degrees.</td></tr>
+<tr><td><code>radius</code></td><td>Meters, 1&ndash;${NEARBY_MAX_RADIUS}. Default ${NEARBY_DEFAULT_RADIUS}.</td></tr>
+<tr><td><code>limit</code></td><td>1&ndash;${NEARBY_MAX_LIMIT}. Default ${NEARBY_DEFAULT_LIMIT}.</td></tr>
+<tr><td><code>q</code></td><td>Text filter. Case- and accent-insensitive. Matches the name in any language, alternate names and brand.</td></tr>
+<tr><td><code>category</code></td><td>Comma-separated categories and/or groups, e.g. <code>cafe,lodging</code>.</td></tr>
+</table>
+<pre><code>{
+  "version": "planet",
+  "places": [
+    {
+      "id": "n4416197079",
+      "name": "Casino de Monte Carlo",
+      "category": "casino",
+      "group": "nightlife",
+      "osm_tag": "amenity=casino",
+      "lat": 43.7396, "lon": 7.4276,
+      "address": { "city": "Monaco", "country": "MC" },
+      "tags": { "amenity": "casino" },
+      "distance_m": 288
+    }
+  ]
+}</code></pre>
+
+<h3><span class="get">GET</span> /v1/places/{id}</h3>
+<p>One place by OSM id: <code>n123</code> (node), <code>w456</code> (way) or <code>r789</code> (relation). Returns <code>{"version", "place"}</code>, or 404 if the object isn't a place in this dataset version.</p>
+<pre><code>curl '${esc(base)}/places/w94400143'</code></pre>
+
+<h3><span class="get">GET</span> /v1/meta</h3>
+<p>Dataset <code>version</code>, <code>built_at</code>, <code>source_timestamp</code> (the OSM snapshot), place and tile counts, bounds and attribution.</p>
+
+<h3><span class="get">GET</span> /healthz</h3>
+<p>Returns <code>{"ok":true}</code>.</p>
+
+<h2>The place object</h2>
+<table>
+<tr><th>Field</th><th>Description</th></tr>
+<tr><td><code>id</code></td><td>OSM reference (<code>n</code>/<code>w</code>/<code>r</code> + number).</td></tr>
+<tr><td><code>name</code></td><td><code>name</code>, falling back to <code>brand</code>.</td></tr>
+<tr><td><code>names</code></td><td>Localized names by language code.</td></tr>
+<tr><td><code>alt_names</code></td><td>Other names people search by.</td></tr>
+<tr><td><code>category</code>, <code>group</code>, <code>osm_tag</code></td><td>Fine category (<code>cafe</code>), coarse group (<code>food_drink</code>), and the OSM tag it came from (<code>amenity=cafe</code>).</td></tr>
+<tr><td><code>lat</code>, <code>lon</code></td><td>The node, or a point inside the area.</td></tr>
+<tr><td><code>bbox</code></td><td><code>[west, south, east, north]</code>, areas only.</td></tr>
+<tr><td><code>address</code></td><td><code>housenumber</code>, <code>street</code>, <code>city</code>, <code>postcode</code>, <code>country</code>, ... when mapped.</td></tr>
+<tr><td><code>phone</code>, <code>website</code>, <code>email</code>, <code>opening_hours</code>, <code>cuisine</code></td><td>When mapped.</td></tr>
+<tr><td><code>brand</code>, <code>brand_wikidata</code>, <code>wikidata</code>, <code>wikipedia</code></td><td>When mapped.</td></tr>
+<tr><td><code>tags</code></td><td>Raw OSM tags (minus <code>name:*</code>, <code>addr:*</code> and editor notes).</td></tr>
+<tr><td><code>distance_m</code></td><td>Only in <code>/nearby</code>: meters from the query point.</td></tr>
+</table>
+<p>Groups: ${GROUPS.map((g) => `<code>${g}</code>`).join(" ")}.</p>
+
+<h2>Errors</h2>
+<p>Errors are JSON, <code>{"error": "message"}</code>. <code>400</code> for invalid parameters, <code>404</code> for an unknown id or route, <code>405</code> for non-GET methods, <code>401</code> if the deployment requires a bearer token, <code>503</code> if no dataset is published.</p>
+
+<h2>Storing check-ins</h2>
+<p>OSM ids aren't perfectly stable: a node may be redrawn as a building, and the data is replaced by periodic full re-imports. Store the <code>version</code> with each check-in, plus the place's <code>id</code>, <code>name</code>, <code>lat</code> and <code>lon</code> at that time. If a later lookup returns 404, re-match with <code>/nearby?q=&lt;old name&gt;</code> around the saved coordinates.</p>
+
+<h2>Caching and CORS</h2>
+<p>Responses are cacheable for 5 minutes (<code>/meta</code>: 1 minute). CORS is enabled only for origins configured on the deployment.</p>
+
+<h2>License</h2>
+<p>Data &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a>. Attribute OpenStreetMap wherever you display this data.</p>
+</main></body></html>`;
+}

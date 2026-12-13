@@ -5,3 +5,4 @@ work/
 *.osm.pbf
 !test/fixtures/*.osm.pbf
 .dev.vars
+.env
