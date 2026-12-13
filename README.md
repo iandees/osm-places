@@ -86,15 +86,15 @@ npm run upload -- --dir build/<version> --prune-keep 2
 
 `scripts/refresh.sh` does download → build → upload → prune and is meant for a weekly cron job on a build machine.
 
-### Planet sizing
+### Planet build
 
-The planet build hasn't been run end to end yet. Measured numbers from this repo: **2M synthetic POIs → 46 s, about 1 GB peak RSS, on 4 cores**. Where the time goes at planet scale:
+A full planet build produces about 30.7M places in 7.4M tiles, 205K campus areas in `areas.pmtiles` and a name index of 7.6M terms. It runs weekly on a single `m6id.2xlarge` (8 vCPU, 32 GB, local NVMe) that `infra/aws/` starts on a schedule and terminates when done, in about 75 to 90 minutes for under a dollar. Where the time goes:
 
-1. `osmium tags-filter` over the about 80 GB planet: I/O bound, tens of minutes.
-2. `osmium export`: has to keep node locations for every way and relation it builds an area from. Use `--index-type flex_mem` with plenty of RAM, or `--index-type sparse_file_array` (disk-backed) on a smaller box.
-3. Normalize + tiles: roughly linear in place count (expect tens of millions).
+1. `osmium tags-filter` over the planet: I/O bound.
+2. `osmium export`: has to keep node locations for every way and relation it builds an area from, so it uses a disk-backed index (`--index-type sparse_file_array`) on a box this size.
+3. Normalize + tiles: roughly linear in place count. Dense regions are split into smaller buckets automatically (`--max-bucket-mb`, default 256), so memory stays bounded however crowded a city is.
 
-Suggested build box: 8+ cores, 32–64 GB RAM, 300 GB free NVMe. Build a country first (e.g. Germany from Geofabrik) to calibrate time and output size before the first planet run. Dense regions are split into smaller buckets automatically (`--max-bucket-mb`, default 256), so memory stays bounded however crowded a city is.
+Each build goes to a new version prefix and is activated last, so a failed run never affects what is being served.
 
 ## IDs over time
 
@@ -116,7 +116,7 @@ test/         unit tests, end-to-end pipeline tests
 ## Not done yet / next steps
 
 - **Admin areas for addresses**: many POIs lack `addr:city`/`addr:country`. A point-in-polygon pass against admin boundaries at build time would fill these in.
-- **Importance covers only Wikidata-linked places** (about a fifth of places in the Netherlands, mostly through brands). Among unlinked places an unlocated name search is still an arbitrary sample.
+- **Importance covers only Wikidata-linked places** (a minority of places, mostly through their brand). Among unlinked places an unlocated name search is still an arbitrary sample.
 - **Typo tolerance** in name search, and infix matches (`burg` in `hamburger`): the index is word-prefix only.
 - **Linear features**: only points and areas are kept. Unclosed ways (e.g. a named running track mapped as a line) are skipped.
 - **Minutely or daily diffs**: the format is rebuild-oriented. Weekly full rebuilds are the intended update path.
