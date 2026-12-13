@@ -16,9 +16,11 @@ import { join, resolve, basename } from "node:path";
 import { createInterface } from "node:readline";
 import { gzipSync } from "node:zlib";
 import { addNameIndex } from "./name-index";
+import { AreaIndex, writeAreasArchive } from "./areas";
 import { parseArgs } from "node:util";
 import { tileIdToZxy, zxyToTileId } from "pmtiles";
 import { latToTileY, lonToTileX } from "../shared/geo";
+import { AREAS_FILE } from "../shared/layout";
 import {
   ATTRIBUTION,
   FORMAT,
@@ -30,7 +32,7 @@ import {
   PLACES_FILE,
   type BuildMeta,
 } from "../shared/layout";
-import { placeIdToKey } from "../shared/place";
+import { placeIdToKey, type Place } from "../shared/place";
 import { osmiumFilterExpressions } from "./categories";
 import { loadImportance, type ImportanceLookup } from "./importance";
 import { normalizeFeature, type OsmiumFeature } from "./normalize";
@@ -127,6 +129,9 @@ class BucketSpiller {
 
 type Bounds = [number, number, number, number];
 
+/** Campus-class areas, collected during export and used when tiling (parent links) and for areas.pmtiles. */
+const areaIndex = new AreaIndex();
+
 async function exportStage(pbf: string): Promise<{ features: number; places: number; bounds: Bounds }> {
   rmSync(bucketDir, { recursive: true, force: true });
   mkdirSync(bucketDir, { recursive: true });
@@ -160,6 +165,7 @@ async function exportStage(pbf: string): Promise<{ features: number; places: num
     const place = normalizeFeature(JSON.parse(line) as OsmiumFeature, importance);
     if (place?.importance) ranked++;
     if (!place) continue;
+    if (place.shape) areaIndex.add(place);
     places++;
     if (place.lon < bounds[0]) bounds[0] = place.lon;
     if (place.lat < bounds[1]) bounds[1] = place.lat;
@@ -174,7 +180,7 @@ async function exportStage(pbf: string): Promise<{ features: number; places: num
   spiller.flushAll();
   const code = await exited;
   if (code !== 0) throw new Error(`osmium export exited with ${code}`);
-  log(`exported ${features.toLocaleString()} features -> ${places.toLocaleString()} places (${ranked.toLocaleString()} with importance)`);
+  log(`exported ${features.toLocaleString()} features -> ${places.toLocaleString()} places (${ranked.toLocaleString()} with importance, ${areaIndex.size.toLocaleString()} campus areas${areaIndex.skipped ? `, ${areaIndex.skipped} too large to index` : ""})`);
   return { features, places, bounds };
 }
 
@@ -251,7 +257,17 @@ async function tileStage(bounds: Bounds): Promise<Omit<BuildMeta, "format" | "ve
         const tileId = rows[i].tileId;
         let j = i;
         const parts: string[] = [];
+        const [, tx, ty] = tileIdToZxy(tileId);
+        const annotate = areaIndex.size > 0 && areaIndex.mayContain(tx, ty, zoom);
         for (; j < rows.length && rows[j].tileId === tileId; j++) {
+          if (annotate) {
+            const p = JSON.parse(rows[j].json) as Place;
+            const within = areaIndex.parentsOf(p.lon, p.lat, p.id, p.bbox);
+            if (within.length) {
+              p.within = within;
+              rows[j].json = JSON.stringify(p);
+            }
+          }
           parts.push(rows[j].json);
           idKeys.push(rows[j].key);
           idTiles.push(tileId);
@@ -330,6 +346,16 @@ async function main() {
     attribution: ATTRIBUTION,
     ...stats,
   };
+  for (const a of areaIndex.areas) {
+    // Areas inside other areas (a hospital on a campus) say so, as every other place does.
+    const within = areaIndex.parentsOf(a.lon, a.lat, a.id, a.bbox);
+    if (within.length) a.within = within;
+  }
+  const areas = await writeAreasArchive(areaIndex, join(outDir, AREAS_FILE), join(workDir, "areas.tmp"));
+  if (areas) {
+    meta.areas = areas;
+    log(`wrote ${AREAS_FILE}: ${areas.areas.toLocaleString()} areas in ${areas.tiles.toLocaleString()} tiles`);
+  }
   writeFileSync(join(outDir, META_FILE), JSON.stringify(meta, null, 2) + "\n");
   log("building name search index");
   meta.search = addNameIndex(outDir, log);

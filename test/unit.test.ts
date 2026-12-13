@@ -7,6 +7,10 @@ import { afterAll, describe, expect, it } from "vitest";
 import { classify } from "../src/builder/categories";
 import { representativePoint } from "../src/builder/normalize";
 import { Compression, PMTilesWriter } from "../src/builder/pmtiles-writer";
+import { MAX_SHAPE_VERTICES, MIN_SHAPE_SPAN_M, simplifyRing, simplifyShape, spanMeters } from "../src/builder/shapes";
+import { AREA_MAX_CELLS, areaZoom, cellCount, pointInShape } from "../src/shared/areas";
+import { toFeature } from "../src/shared/geojson";
+import type { Place } from "../src/shared/place";
 import { ChunkedStore } from "../src/shared/chunked";
 import { parseQid, placeImportance, scoreFromSitelinks } from "../src/builder/importance";
 import { ByteWriter, CHAMPIONS, splitChampions, writeChampions, writePostingList } from "../src/shared/names-format";
@@ -340,5 +344,122 @@ describe("champion trailer", () => {
     writeChampions(empty, []);
     expect(splitChampions(empty.view().slice()).champions).toEqual([]);
     expect(CHAMPIONS).toBeGreaterThan(0);
+  });
+});
+
+describe("shapes", () => {
+  // A 1 km x 1 km square near 40N (0.0117 deg of longitude is 1 km there) with noisy points along each side.
+  const W = -100;
+  const S = 40;
+  const E = W + 0.01175;
+  const N = S + 0.009;
+  const noisy = (): number[][] => {
+    const ring: number[][] = [[W, S]];
+    for (let i = 1; i < 50; i++) ring.push([W + ((E - W) * i) / 50, S + (i % 2 ? 0.000004 : -0.000004)]); // within 0.5 m
+    ring.push([E, S]);
+    for (let i = 1; i < 50; i++) ring.push([E + (i % 2 ? 0.000005 : -0.000005), S + ((N - S) * i) / 50]);
+    ring.push([E, N]);
+    for (let i = 1; i < 50; i++) ring.push([E - ((E - W) * i) / 50, N]);
+    ring.push([W, N]);
+    for (let i = 1; i < 50; i++) ring.push([W, N - ((N - S) * i) / 50]);
+    ring.push([W, S]);
+    return ring;
+  };
+  const bbox: [number, number, number, number] = [W, S, E, N];
+
+  it("measures the longer side of a bbox in meters", () => {
+    expect(spanMeters(bbox)).toBeGreaterThan(990);
+    expect(spanMeters(bbox)).toBeLessThan(1010);
+    expect(MIN_SHAPE_SPAN_M).toBe(300);
+  });
+
+  it("drops points within the tolerance and keeps the corners, closed", () => {
+    const ring = noisy();
+    const out = simplifyRing(ring, 5, 40)!;
+    expect(out.length).toBeLessThanOrEqual(8);
+    expect(out.length).toBeGreaterThanOrEqual(5);
+    expect(out[0]).toEqual(out[out.length - 1]);
+    for (const corner of [[W, S], [E, S], [E, N], [W, N]]) expect(out.some((p) => Math.abs(p[0] - corner[0]) < 1e-5 && Math.abs(p[1] - corner[1]) < 1e-5)).toBe(true);
+  });
+
+  it("keeps a hole larger than the tolerance", () => {
+    const hole = [[W + 0.004, S + 0.003], [W + 0.0041, S + 0.003], [W + 0.0041, S + 0.0031], [W + 0.004, S + 0.0031], [W + 0.004, S + 0.003]]; // about 11 m
+    expect(simplifyShape([[noisy(), hole]], bbox)!.coordinates).toHaveLength(2);
+  });
+
+  it("keeps real detail above the tolerance", () => {
+    const notched = noisy();
+    // A 50 m deep notch in the south side.
+    notched.splice(25, 1, [W + 0.006, S + 0.00045]);
+    expect(simplifyRing(notched, 5, 40)!.some((p) => Math.abs(p[1] - (S + 0.00045)) < 1e-5)).toBe(true);
+  });
+
+  it("rejects degenerate rings", () => {
+    expect(simplifyRing([[0, 0], [1, 0], [0, 0]], 1, 0)).toBeNull();
+    expect(simplifyRing([[0, 0], [1, 1], [2, 2], [0, 0]], 1, 0)).toBeNull(); // collinear
+  });
+
+  it("builds a Polygon, drops vanishing holes and parts, and rounds to 5 decimals", () => {
+    const hole = [[W + 0.004, S + 0.003], [W + 0.00401, S + 0.003], [W + 0.00401, S + 0.00301], [W + 0.004, S + 0.00301], [W + 0.004, S + 0.003]]; // about 1 m
+    const sliver = [[W + 0.02, S], [W + 0.0200001, S], [W + 0.0200001, S + 0.0000001], [W + 0.02, S]];
+    const shape = simplifyShape([[noisy(), hole], [sliver]], bbox)!;
+    expect(shape.type).toBe("Polygon");
+    expect(shape.coordinates).toHaveLength(1); // the 1 m hole is below the 2 m tolerance
+    for (const [x, y] of (shape.coordinates as number[][][])[0]) {
+      expect(x).toBe(Math.round(x * 1e5) / 1e5);
+      expect(y).toBe(Math.round(y * 1e5) / 1e5);
+    }
+  });
+
+  it("keeps a MultiPolygon when two real parts remain", () => {
+    const shifted = noisy().map(([x, y]) => [x + 0.05, y]);
+    const shape = simplifyShape([[noisy()], [shifted]], [W, S, E + 0.05, N])!;
+    expect(shape.type).toBe("MultiPolygon");
+    expect(shape.coordinates).toHaveLength(2);
+  });
+
+  it("caps the vertex count of a very detailed outline", () => {
+    const circle = Array.from({ length: 5000 }, (_, i) => {
+      const a = (i / 5000) * 2 * Math.PI;
+      return [W + 0.05 * Math.cos(a) + 0.00002 * Math.sin(97 * a), S + 0.04 * Math.sin(a) + 0.00002 * Math.cos(89 * a)];
+    });
+    circle.push([...circle[0]]);
+    const shape = simplifyShape([[circle]], [W - 0.05, S - 0.04, W + 0.05, S + 0.04])!;
+    const count = (shape.coordinates as number[][][]).reduce((n, r) => n + r.length, 0);
+    expect(count).toBeLessThanOrEqual(MAX_SHAPE_VERTICES);
+    expect(count).toBeGreaterThan(20);
+  });
+});
+
+describe("areas", () => {
+  const square = { type: "Polygon" as const, coordinates: [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]], [[4, 4], [6, 4], [6, 6], [4, 6], [4, 4]]] };
+
+  it("tests points against polygons with holes and multipolygons", () => {
+    expect(pointInShape(1, 1, square)).toBe(true);
+    expect(pointInShape(5, 5, square)).toBe(false); // in the hole
+    expect(pointInShape(11, 5, square)).toBe(false);
+    const multi = { type: "MultiPolygon" as const, coordinates: [square.coordinates, [[[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]]] };
+    expect(pointInShape(25, 5, multi)).toBe(true);
+    expect(pointInShape(15, 5, multi)).toBe(false);
+  });
+
+  it("stores an area at the finest zoom where its bbox covers few tiles", () => {
+    expect(areaZoom([4.7, 52.3, 4.8, 52.35])).toBe(12); // a few km: one or two z12 tiles
+    const bigger = areaZoom([4, 52, 6, 53])!; // a degree or two: too many z12 and z10 tiles
+    expect(bigger).toBeLessThan(12);
+    expect(cellCount([4, 52, 6, 53], bigger)).toBeLessThanOrEqual(AREA_MAX_CELLS);
+    expect(areaZoom([-170, -60, 170, 60])).toBeNull(); // wider than any zoom allows
+  });
+
+  it("puts an outline in the GeoJSON geometry and keeps the representative point as center", () => {
+    const place: Place = { id: "w1", name: "Campus", category: "university", group: "education", osm_tag: "amenity=university", lat: 5, lon: 1, bbox: [0, 0, 10, 10], shape: square, tags: {} };
+    const f = toFeature(place);
+    expect(f.geometry).toEqual(square);
+    expect(f.bbox).toEqual([0, 0, 10, 10]);
+    expect(f.properties.center).toEqual([1, 5]);
+    expect(f.properties).not.toHaveProperty("shape");
+    const pt = toFeature({ ...place, id: "n2", shape: undefined, bbox: undefined });
+    expect(pt.geometry).toEqual({ type: "Point", coordinates: [1, 5] });
+    expect(pt.properties).not.toHaveProperty("center");
   });
 });

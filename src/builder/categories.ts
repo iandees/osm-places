@@ -153,3 +153,19 @@ export function osmiumFilterExpressions(): string[] {
     r.defaultGroup ? `nwr/${r.key}` : `nwr/${r.key}=${Object.keys(r.values ?? {}).join(",")}`,
   );
 }
+
+/**
+ * Categories whose areas are kept as outlines (Place.shape) and indexed for point-in-area lookups, when they
+ * are at least 300 m across. These are places people are "in" rather than "at".
+ */
+export const CAMPUS_CATEGORIES: ReadonlySet<string> = new Set([
+  "airport",
+  "university",
+  "college",
+  "hospital",
+  "mall",
+  "stadium",
+  "theme_park",
+  "golf_course",
+  "nature_reserve",
+]);

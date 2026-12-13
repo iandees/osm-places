@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ChunkedStore } from "../src/shared/chunked";
 import { writeImportanceFile } from "../src/builder/importance";
+import { toFeature } from "../src/shared/geojson";
 import { MAX_CATEGORIES, MAX_Q_CHARS, MAX_QUERY_TERMS, PlacesStore, QueryError } from "../src/shared/query";
 import { FsStore } from "./fs-store";
 
@@ -280,5 +281,107 @@ describe("importance and champion lists", () => {
   it("leaves located search ordered by distance", async () => {
     const r = await ranked.search({ q: "springfield", lat: 40.0, lon: -100, limit: 3 });
     expect(r.places.map((p) => p.name)).toEqual(["Springfield Cafe 0", "Springfield Cafe 1", "Springfield Cafe 2"]);
+  });
+});
+
+describe("campus areas", () => {
+  const root3 = mkdtempSync(join(tmpdir(), "osm-places-campus-"));
+  let campus: PlacesStore;
+  let noAreas: PlacesStore;
+
+  // lon -100, lat 40: a degree of longitude is about 85 km, of latitude 111 km.
+  const rect = (id: number, w: number, s: number, e: number, n: number, tags: Record<string, string>, nodeBase: number) => {
+    const corners: Array<[number, number]> = [[w, s], [e, s], [e, n], [w, n]];
+    const nodes = corners.map(([x, y], i) => `<node id="${nodeBase + i}" version="1" lat="${y}" lon="${x}"/>`);
+    const tagXml = Object.entries(tags).map(([k, v]) => `<tag k="${k}" v="${v}"/>`).join("");
+    const way = `<way id="${id}" version="1">${[0, 1, 2, 3, 0].map((i) => `<nd ref="${nodeBase + i}"/>`).join("")}${tagXml}</way>`;
+    return { nodes: nodes.join("\n"), way };
+  };
+  const cafe = (id: number, lat: number, lon: number, name: string) =>
+    `<node id="${id}" version="1" lat="${lat}" lon="${lon}"><tag k="amenity" v="cafe"/><tag k="name" v="${name}"/></node>`;
+
+  beforeAll(() => {
+    const reserve = rect(9001, -100.02, 39.99, -99.97, 40.02, { leisure: "nature_reserve", name: "Big Reserve" }, 9100); // ~4 km
+    const uni = rect(9002, -100.0, 40.0, -99.992, 40.006, { amenity: "university", name: "Campus University" }, 9200); // ~700 m
+    const small = rect(9003, -99.9, 40.05, -99.8978, 40.052, { amenity: "college", name: "Tiny College" }, 9300); // ~200 m
+    const xml = `<osm version="0.6">
+${reserve.nodes}
+${uni.nodes}
+${small.nodes}
+${cafe(9400, 40.003, -99.996, "Cafe On Campus")}
+${cafe(9401, 40.01, -99.99, "Cafe In Reserve")}
+${cafe(9402, 40.1, -99.9, "Cafe Far Away")}
+${cafe(9403, 40.051, -99.899, "Cafe At Tiny College")}
+${reserve.way}
+${uni.way}
+${small.way}
+</osm>
+`;
+    writeFileSync(join(root3, "campus.osm"), xml);
+    execFileSync("osmium", ["cat", join(root3, "campus.osm"), "-o", join(root3, "campus.osm.pbf"), "--output-header=osmosis_replication_timestamp=2026-12-07T00:00:00Z"]);
+    execFileSync("npx", ["tsx", "src/builder/build.ts", "--input", join(root3, "campus.osm.pbf"), "--out", join(root3, "campus"), "--work", join(root3, "work"), "--version", "v1"], { stdio: "ignore" });
+    writeFileSync(join(root3, "campus", "current.json"), JSON.stringify({ version: "v1" }));
+    campus = new PlacesStore(new FsStore(root3), "campus");
+    // The same data with the areas archive taken away, as an older dataset would be.
+    execFileSync("cp", ["-r", join(root3, "campus"), join(root3, "old")]);
+    const meta = JSON.parse(readFileSync(join(root3, "old", "v1", "meta.json"), "utf8"));
+    delete meta.areas;
+    writeFileSync(join(root3, "old", "v1", "meta.json"), JSON.stringify(meta));
+    writeFileSync(join(root3, "old", "current.json"), JSON.stringify({ version: "v1" }));
+    noAreas = new PlacesStore(new FsStore(root3), "old");
+  }, 90_000);
+  afterAll(() => rmSync(root3, { recursive: true, force: true }));
+
+  const byName = async (q: string) => (await campus.search({ q, lat: 40, lon: -100 })).places[0];
+
+  it("records the areas archive in meta", async () => {
+    expect((await campus.meta()).areas).toMatchObject({ areas: 2, zooms: [12, 10, 8, 6] });
+  });
+
+  it("keeps an outline for campus-class areas of at least 300 m, and only a bbox for smaller ones", async () => {
+    const uni = await byName("campus university");
+    expect(uni.shape?.type).toBe("Polygon");
+    expect(uni.bbox).toBeDefined();
+    const tiny = await byName("tiny college");
+    expect(tiny.bbox).toBeDefined();
+    expect(tiny.shape).toBeUndefined();
+    expect((await byName("big reserve")).shape).toBeDefined();
+  });
+
+  it("lists the campus-class areas a place lies inside, smallest first", async () => {
+    expect((await byName("cafe on campus")).within?.map((w) => w.name)).toEqual(["Campus University", "Big Reserve"]);
+    expect((await byName("cafe in reserve")).within?.map((w) => w.name)).toEqual(["Big Reserve"]);
+    expect((await byName("cafe far away")).within).toBeUndefined();
+    expect((await byName("cafe at tiny college")).within).toBeUndefined();
+    const parent = (await byName("cafe on campus")).within![0];
+    expect(parent).toEqual({ id: "w9002", name: "Campus University", category: "university" });
+  });
+
+  it("lists areas inside other areas", async () => {
+    expect((await byName("campus university")).within?.map((w) => w.name)).toEqual(["Big Reserve"]);
+    expect((await byName("big reserve")).within).toBeUndefined();
+  });
+
+  it("finds the areas containing a point, smallest first", async () => {
+    const inside = await campus.containing(40.003, -99.996);
+    expect(inside.places.map((p) => p.name)).toEqual(["Campus University", "Big Reserve"]);
+    expect(inside.places[0].shape).toBeDefined();
+    expect((await campus.containing(40.01, -99.99)).places.map((p) => p.name)).toEqual(["Big Reserve"]);
+    // Inside the university's bbox corner region but outside it: a point just past the east edge.
+    expect((await campus.containing(40.003, -99.9915)).places.map((p) => p.name)).toEqual(["Big Reserve"]);
+    expect((await campus.containing(40.1, -99.9)).places).toEqual([]);
+    expect((await campus.containing(-33, 151)).places).toEqual([]);
+  });
+
+  it("answers with no areas for a dataset without an areas archive, and validates coordinates", async () => {
+    expect((await noAreas.containing(40.003, -99.996)).places).toEqual([]);
+    await expect(campus.containing(91, 0)).rejects.toThrow(/lat/);
+    await expect(campus.containing(0, 181)).rejects.toThrow(/lon/);
+  });
+
+  it("returns outlines as GeoJSON geometry", async () => {
+    const f = toFeature((await campus.containing(40.003, -99.996)).places[0]);
+    expect(f.geometry.type).toBe("Polygon");
+    expect(f.properties.center).toEqual([expect.any(Number), expect.any(Number)]);
   });
 });

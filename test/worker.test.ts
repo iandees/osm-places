@@ -30,6 +30,7 @@ describe("request weights", () => {
     expect(requestWeight("/v1/places/search", false)).toBeGreaterThan(requestWeight("/v1/places/search", true));
     expect(requestWeight("/v1/places/nearby", false)).toBeGreaterThan(requestWeight("/v1/places/n1", false));
     expect(requestWeight("/v1/meta", false)).toBe(1);
+    expect(requestWeight("/v1/places/containing", false)).toBe(requestWeight("/v1/places/nearby", false));
   });
 });
 
@@ -115,5 +116,27 @@ describe("input caps", () => {
   it("rejects an oversized id before any lookup", async () => {
     const res = await get(`/v1/places/n${"1".repeat(MAX_ID_CHARS * 3)}`);
     expect(res.status).toBe(400);
+  });
+});
+
+describe("containing and GeoJSON-only", () => {
+  it("requires lat and lon for /v1/places/containing before touching storage", async () => {
+    const res = await get("/v1/places/containing?lat=52");
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "lat and lon are required" });
+  });
+
+  it("meters /v1/places/containing like nearby", async () => {
+    const rl = limiter();
+    await get("/v1/places/containing?lat=52", {}, env({ RL_ANON: rl }));
+    expect(rl.calls).toHaveLength(requestWeight("/v1/places/containing", false));
+  });
+
+  it("has no format option: the parameter is ignored, not an error, and never changes the shape", async () => {
+    const res = await get(`${CHEAP}?format=json`);
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/id must look like/);
+    expect((await get(`/v1/places/nearby?format=json`)).status).toBe(400);
+    expect(((await (await get(`/v1/places/nearby?format=json`)).json()) as { error: string }).error).toBe("lat and lon are required");
   });
 });

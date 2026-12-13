@@ -1,7 +1,8 @@
 import polylabel from "polylabel";
 import type { Address, OsmType, Place } from "../shared/place";
 import { placeId } from "../shared/place";
-import { classify } from "./categories";
+import { CAMPUS_CATEGORIES, classify } from "./categories";
+import { MIN_SHAPE_SPAN_M, simplifyShape, spanMeters } from "./shapes";
 import { placeImportance, type ImportanceLookup } from "./importance";
 
 type Ring = Array<[number, number]>;
@@ -129,6 +130,7 @@ export function normalizeFeature(f: OsmiumFeature, importance?: ImportanceLookup
   let lon: number;
   let lat: number;
   let bbox: Place["bbox"];
+  let shape: Place["shape"];
   const geom = f.geometry;
   if (geom.type === "Point") {
     [lon, lat] = geom.coordinates as [number, number];
@@ -137,6 +139,7 @@ export function normalizeFeature(f: OsmiumFeature, importance?: ImportanceLookup
     if (!polys.length || !polys[0].length) return null;
     [lon, lat] = representativePoint(polys);
     bbox = bboxOf(polys);
+    if (CAMPUS_CATEGORIES.has(cls.category) && spanMeters(bbox) >= MIN_SHAPE_SPAN_M) shape = simplifyShape(polys, bbox) ?? undefined;
   } else {
     return null;
   }
@@ -153,6 +156,7 @@ export function normalizeFeature(f: OsmiumFeature, importance?: ImportanceLookup
     tags: {},
   };
   if (bbox) place.bbox = bbox;
+  if (shape) place.shape = shape;
 
   const names: Record<string, string> = {};
   const address: Address = {};

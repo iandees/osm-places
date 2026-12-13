@@ -14,6 +14,7 @@ Workers can't run PostGIS, and R2 is object storage, so the data is laid out for
 
 - **`places.pmtiles`**: one [PMTiles v3](https://github.com/protomaps/PMTiles) archive. Every z15 tile (about 1.2 km at the equator) that has places is a gzip'd JSON array of `Place` objects. Tiles are stored in Hilbert-curve order behind a two-level directory. A cold "nearby" query costs about 3 small R2 reads (header+root, leaf directory, tile), and after that only tile reads, which are cached in the isolate and in the colo Cache API.
 - **`ids.bin` / `ids.idx`**: a sorted `place id → tile` index for `GET /v1/places/:id`. The Worker keeps the small block index (8 bytes per 4096 places, about 60 KB for the planet) in memory, so a lookup is one 48 KB range read plus the tile read.
+- **`areas.pmtiles`** (optional, `meta.areas`): the campus-class areas (airports, universities and colleges, hospitals, malls, stadiums, theme parks, golf courses, nature reserves; at least 300 m across) with their outlines, at zooms 12, 10, 8 and 6. A place lives only in the tile of its representative point, so a point inside a big campus would never find it. Here each area is in every tile its bbox covers, at the finest zoom where that is at most 64 tiles, so "which campus is this point in?" is one tile read per zoom plus a point-in-polygon test.
 - **Versioned prefixes** (`places/<version>/…`) plus a `places/current.json` pointer, written last. Re-imports are atomic: the Worker re-reads the pointer every 60 s and keeps serving the old version until the new one is complete.
 
 ## The Place object
@@ -46,8 +47,11 @@ Areas (closed ways and multipolygon relations) get a representative point: the c
 |---|---|
 | `GET /v1/places/nearby?lat=&lon=` | Optional: `radius` (m, default 250, max 2000), `limit` (default 20, max 100), `q` (text; accent- and case-insensitive; matches names in every language, alt names and brand), `category` (comma-separated categories and/or groups). Sorted by text-match quality, then distance. Each result has `distance_m`. |
 | `GET /v1/places/search?q=` | Name search over the whole planet. Optional `lat`+`lon` (prefer nearby: searches outward in rings, stops at `limit`), `limit` (default 20, max 100), `category`. Every word of `q` must match a name, brand, alt or localized name; the last word is a prefix unless `q` ends in a space. Needs the `names.*` index (built by `build:places`, or `npm run build:names -- --dir build/<v>`). |
+| `GET /v1/places/containing?lat=&lon=` | Campus-class areas whose outline contains the point, smallest first. Features carry the outline as their geometry. |
 | `GET /v1/places/:id` | `n123` / `w456` / `r789`. 404 if it isn't (or is no longer) a place. |
 | `GET /v1/meta` | Dataset version, build time, source timestamp, counts. |
+
+Responses are always GeoJSON (`application/geo+json`): a FeatureCollection, or a Feature for `/places/:id`. The geometry is the representative Point, or the outline (Polygon/MultiPolygon) for campus-class areas, which also carry `properties.center`. Places inside a campus-class area have `within: [{id, name, category}]`, smallest first. Outlines are simplified (2 m or 0.2% of the span, whichever is larger, at most 400 vertices), about 260 bytes gzipped at the median.
 
 Every response includes `version`. Store it with each check-in, along with the place's `id`, `name`, `lat` and `lon` at check-in time (see "IDs over time" below).
 

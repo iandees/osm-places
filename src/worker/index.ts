@@ -4,7 +4,8 @@
  *   GET /v1/places/nearby?lat=..&lon=..[&radius=250][&limit=20][&q=coffee][&category=cafe,food_drink]
  *   GET /v1/places/:id          e.g. /v1/places/n1234567, /v1/places/w89, /v1/places/r42
  *   GET /v1/places/search?q=..[&lat=..&lon=..][&limit=20][&category=..]   name search, optional location preference
- *   /nearby, /search and /:id return GeoJSON by default; format=json gives the plain place objects.
+ *   GET /v1/places/containing?lat=..&lon=..   campus-class areas (airports, universities, ...) containing the point
+ *   Place responses are always GeoJSON; campus-class areas carry their outline as the geometry.
  *   GET /v1/meta                dataset version, build time, counts
  *   GET /                       API docs (HTML); /openapi.json is the spec. Both are public even when API_TOKEN is set.
  *
@@ -120,13 +121,6 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 
 const GEOJSON = "application/geo+json; charset=utf-8";
 
-function wantsGeoJson(p: URLSearchParams): boolean {
-  const f = p.get("format");
-  if (f === null || f === "geojson") return true;
-  if (f === "json") return false;
-  throw new QueryError("format must be geojson or json");
-}
-
 function num(v: string | null): number | undefined {
   if (v === null || v === "") return undefined;
   return Number(v);
@@ -161,9 +155,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
   const places = getStore(env, ctx);
-  const geo = wantsGeoJson(url.searchParams);
   const cacheable = { "cache-control": env.API_TOKEN ? "private, max-age=300" : "public, max-age=300" };
-  const ct: Record<string, string> = geo ? { "content-type": GEOJSON } : {};
+  const ct = { "content-type": GEOJSON };
 
   if (path === "/v1/places/nearby") {
     const p = url.searchParams;
@@ -177,7 +170,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
       q: p.get("q") ?? undefined,
       categories,
     });
-    return json(geo ? toFeatureCollection(result.version, result.places) : result, 200, { ...cacheable, ...ct });
+    return json(toFeatureCollection(result.version, result.places), 200, { ...cacheable, ...ct });
   }
 
   if (path === "/v1/places/search") {
@@ -190,7 +183,14 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
       limit: num(p.get("limit")),
       categories: (p.get("category") ?? "").split(",").map((s) => s.trim()).filter(Boolean),
     });
-    return json(geo ? toFeatureCollection(result.version, result.places) : result, 200, { ...cacheable, ...ct });
+    return json(toFeatureCollection(result.version, result.places), 200, { ...cacheable, ...ct });
+  }
+
+  if (path === "/v1/places/containing") {
+    const p = url.searchParams;
+    if (!p.has("lat") || !p.has("lon")) throw new QueryError("lat and lon are required");
+    const result = await places.containing(Number(p.get("lat")), Number(p.get("lon")));
+    return json(toFeatureCollection(result.version, result.places), 200, { ...cacheable, ...ct });
   }
 
   const m = /^\/v1\/places\/([^/]+)$/.exec(path);
@@ -198,8 +198,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (m[1].length > MAX_ID_CHARS * 3) throw new QueryError("id is too long");
     const { version, place } = await places.get(decodeURIComponent(m[1]));
     if (!place) return json({ error: "not_found", version }, 404, cacheable);
-    if (geo) return json({ ...toFeature(place), version }, 200, { ...cacheable, ...ct });
-    return json({ version, place }, 200, cacheable);
+    return json({ ...toFeature(place), version }, 200, { ...cacheable, ...ct });
   }
 
   if (path === "/v1/meta") return json(await places.meta(), 200, { "cache-control": "public, max-age=60" });

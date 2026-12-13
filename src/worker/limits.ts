@@ -12,6 +12,6 @@ export const MAX_ID_CHARS = 24;
  */
 export function requestWeight(path: string, located: boolean): number {
   if (path === "/v1/places/search") return located ? 5 : 8;
-  if (path === "/v1/places/nearby") return 2;
+  if (path === "/v1/places/nearby" || path === "/v1/places/containing") return 2;
   return 1;
 }

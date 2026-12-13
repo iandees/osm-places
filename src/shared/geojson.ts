@@ -1,9 +1,9 @@
-import type { Place } from "./place";
+import type { Place, Shape } from "./place";
 
 export interface Feature {
   type: "Feature";
   id: string;
-  geometry: { type: "Point"; coordinates: [number, number] };
+  geometry: { type: "Point"; coordinates: [number, number] } | Shape;
   bbox?: [number, number, number, number];
   properties: Record<string, unknown>;
 }
@@ -14,10 +14,16 @@ export interface FeatureCollection {
   features: Feature[];
 }
 
-/** A place as a GeoJSON Feature: Point at the representative point, `bbox` for areas, everything else in properties. */
+/**
+ * A place as a GeoJSON Feature. The geometry is the outline for campus-class areas (airports, universities, ...)
+ * and a Point at the representative point otherwise; `bbox` is set for areas; everything else is in properties.
+ * Outlined areas also carry their representative point as `properties.center` [lon, lat].
+ */
 export function toFeature(place: Place & { distance_m?: number }): Feature {
-  const { id, lat, lon, bbox, ...properties } = place;
-  const f: Feature = { type: "Feature", id, geometry: { type: "Point", coordinates: [lon, lat] }, properties };
+  const { id, lat, lon, bbox, shape, ...rest } = place;
+  const properties: Record<string, unknown> = rest;
+  const f: Feature = { type: "Feature", id, geometry: shape ?? { type: "Point", coordinates: [lon, lat] }, properties };
+  if (shape) properties.center = [lon, lat];
   if (bbox) f.bbox = bbox;
   return f;
 }

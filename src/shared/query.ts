@@ -1,8 +1,10 @@
 import { PMTiles, SharedPromiseCache, tileIdToZxy, type Source } from "pmtiles";
-import { haversineMeters, tileCenter, tileIdRangesCoveringCircle, tilesCoveringCircle, worldTileRange } from "./geo";
+import { AREA_ZOOMS, bboxSize, placeContains } from "./areas";
+import { haversineMeters, latToTileY, lonToTileX, tileCenter, tileIdRangesCoveringCircle, tilesCoveringCircle, worldTileRange } from "./geo";
 import { NameIndex, intersectSorted, unionSorted, type TermEntry } from "./names";
 import { queryTerms } from "./names-format";
 import {
+  AREAS_FILE,
   CURRENT_FILE,
   FORMAT,
   IDS_FILE,
@@ -94,6 +96,8 @@ interface Dataset {
   tiles: Map<number, Promise<Place[]>>;
   idIndex?: Promise<Float64Array>;
   names?: NameIndex;
+  /** areas.pmtiles, when the dataset has one. */
+  areas?: { archive: PMTiles; tiles: Map<number, Promise<Place[]>> };
   metaCheckedAt?: number;
 }
 
@@ -337,6 +341,42 @@ export class PlacesStore {
         (a.place.id < b.place.id ? -1 : 1),
     );
     return { version, places: hits.slice(0, limit).map((h) => h.place) };
+  }
+
+  /**
+   * Campus-class areas (airports, universities, hospitals, ...) that contain the point, smallest first. One tile is
+   * read per zoom of areas.pmtiles. Empty when the dataset has no areas.
+   */
+  async containing(lat: number, lon: number): Promise<{ version: string; places: Place[] }> {
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) throw new QueryError("lat must be between -90 and 90");
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) throw new QueryError("lon must be between -180 and 180");
+    const ds = await this.dataset();
+    if (!ds.meta.areas) return { version: ds.version, places: [] };
+    if (!ds.areas) {
+      const key = this.key(ds.version, AREAS_FILE);
+      const source: Source = { getKey: () => key, getBytes: async (o, l) => ({ data: await this.store.getRange(key, o, l) }) };
+      ds.areas = { archive: new PMTiles(source, new SharedPromiseCache(64)), tiles: new Map() };
+    }
+    const { archive, tiles } = ds.areas;
+    const zooms = ds.meta.areas.zooms ?? [...AREA_ZOOMS];
+    const perZoom = await Promise.all(
+      zooms.map((z) => {
+        const x = lonToTileX(lon, z);
+        const y = latToTileY(lat, z);
+        const id = zxyKey(z, x, y);
+        let p = tiles.get(id);
+        if (!p) {
+          p = archive.getZxy(z, x, y).then((res) => (res ? (JSON.parse(new TextDecoder().decode(res.data)) as Place[]) : []));
+          tiles.set(id, p);
+          p.catch(() => tiles.delete(id));
+          while (tiles.size > 64) tiles.delete(tiles.keys().next().value!);
+        }
+        return p;
+      }),
+    );
+    const found = perZoom.flat().filter((p) => placeContains(p, lon, lat));
+    found.sort((a, b) => bboxSize(a.bbox!) - bboxSize(b.bbox!) || (a.id < b.id ? -1 : 1));
+    return { version: ds.version, places: found };
   }
 
   async get(placeId: string): Promise<{ version: string; place: Place | null }> {

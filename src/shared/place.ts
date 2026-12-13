@@ -3,6 +3,18 @@
  *
  * Field names are snake_case so the JSON reads the same in any client language.
  */
+/** Outline of a campus-class area (GeoJSON geometry, lon/lat, simplified to about a meter or more). */
+export type Shape =
+  | { type: "Polygon"; coordinates: number[][][] }
+  | { type: "MultiPolygon"; coordinates: number[][][][] };
+
+/** A campus-class area a place lies inside. */
+export interface ParentRef {
+  id: string;
+  name: string;
+  category: string;
+}
+
 export interface Place {
   /** Stable OSM reference: "n123" (node), "w456" (way) or "r789" (relation). */
   id: string;
@@ -33,6 +45,13 @@ export interface Place {
   brand_wikidata?: string;
   wikidata?: string;
   wikipedia?: string;
+  /**
+   * Outline, only for campus-class areas (airports, universities, hospitals, malls, stadiums, theme parks, golf
+   * courses, nature reserves) at least 300 m across. Other areas have just `bbox`.
+   */
+  shape?: Shape;
+  /** Campus-class areas this place lies inside, smallest first. */
+  within?: ParentRef[];
   /** 0.01-1: how widely the place (or its brand) is documented on Wikipedia. Absent when unknown. Used to rank ambiguous names. */
   importance?: number;
   /** Raw OSM tags, minus name:*, addr:* (see names/address) and editor bookkeeping such as source/note/fixme. */
