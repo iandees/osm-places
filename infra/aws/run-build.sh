@@ -40,8 +40,15 @@ apt-get install -y -qq nodejs
 mkdir -p $DATA/app && aws s3 cp "s3://$BUCKET/builder/repo.tgz" - | tar -xz -C $DATA/app
 cd $DATA/app && npm ci --silent
 
-eval "$(aws ssm get-parameter --name /osm-places/r2 --with-decryption --query Parameter.Value --output text |
-  python3 -c 'import json,sys;d=json.load(sys.stdin);print(f"export R2_ACCOUNT_ID={d[\"account_id\"]} R2_ACCESS_KEY_ID={d[\"access_key_id\"]} R2_SECRET_ACCESS_KEY={d[\"secret_access_key\"]}")')"
+aws ssm get-parameter --name /osm-places/r2 --with-decryption --query Parameter.Value --output text > /root/r2.json
+cat > /root/r2env.py <<'PY'
+import json
+d = json.load(open("/root/r2.json"))
+print(f"export R2_ACCOUNT_ID={d['account_id']} R2_ACCESS_KEY_ID={d['access_key_id']} R2_SECRET_ACCESS_KEY={d['secret_access_key']}")
+PY
+eval "$(python3 /root/r2env.py)"
+rm -f /root/r2.json /root/r2env.py
+: "${R2_ACCOUNT_ID:?R2 credentials missing}" "${R2_ACCESS_KEY_ID:?}" "${R2_SECRET_ACCESS_KEY:?}"
 
 echo "== $(date -u +%T) download planet"
 aws s3 cp s3://osm-pds/planet-latest.osm.pbf $DATA/planet.osm.pbf --no-sign-request --region us-east-1 --only-show-errors
