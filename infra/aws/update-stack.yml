@@ -1,0 +1,157 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  osm-places weekly refresh. EventBridge Scheduler launches a short-lived EC2 instance that builds the planet
+  dataset, uploads it to R2 and terminates itself. Deploy with infra/aws/deploy.sh (it sets the Project tag on the stack).
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  InstanceType:
+    Type: String
+    Default: m6id.2xlarge
+    Description: Needs about 12 GB RAM and 250 GB of scratch disk; extra cores only speed up the osmium filter stage.
+  ScheduleExpression:
+    Type: String
+    Default: cron(0 8 ? * FRI *)
+    Description: UTC. osm-pds publishes the planet weekly; a run on an unchanged planet exits early.
+  KeepVersions:
+    Type: Number
+    Default: 2
+
+Resources:
+  BuilderBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub osm-places-builder-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-logs
+            Status: Enabled
+            Prefix: logs/
+            ExpirationInDays: 60
+
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: osm-places-update
+
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore # Session Manager for debugging; no inbound ports
+      Policies:
+        - PolicyName: osm-places-update
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub ${BuilderBucket.Arn}/*
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/osm-places/*
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref Topic
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: osm-places update builder (no inbound)
+      VpcId: !Ref VpcId
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: osm-places-update
+      LaunchTemplateData:
+        ImageId: resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile: { Arn: !GetAtt InstanceProfile.Arn }
+        SecurityGroupIds: [!Ref SecurityGroup]
+        InstanceInitiatedShutdownBehavior: terminate
+        BlockDeviceMappings:
+          - DeviceName: /dev/sda1
+            Ebs: { VolumeSize: 40, VolumeType: gp3, DeleteOnTermination: true }
+        MetadataOptions:
+          HttpTokens: required
+          InstanceMetadataTags: enabled
+        TagSpecifications:
+          - ResourceType: instance
+            Tags: [{ Key: Project, Value: osm-places }, { Key: Name, Value: osm-places-update }]
+          - ResourceType: volume
+            Tags: [{ Key: Project, Value: osm-places }, { Key: Name, Value: osm-places-update }]
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            # Stub: install the AWS CLI, fetch the real build script from S3 and run it. Code updates need no stack change.
+            exec > /var/log/osm-places-stub.log 2>&1
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq && apt-get install -y -qq unzip curl
+            curl -sSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+            unzip -q /tmp/awscli.zip -d /tmp && /tmp/aws/install
+            export BUCKET=${BuilderBucket} TOPIC=${Topic} REGION=${AWS::Region} KEEP=${KeepVersions}
+            aws s3 cp s3://$BUCKET/builder/run-build.sh /root/run-build.sh --region $REGION && bash /root/run-build.sh
+            shutdown -h now
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: run-builder
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [ec2:RunInstances, ec2:CreateTags]
+                Resource: "*"
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt InstanceRole.Arn
+                Condition: { StringEquals: { "iam:PassedToService": ec2.amazonaws.com } }
+
+  WeeklySchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: osm-places-weekly-update
+      Description: Launch the osm-places builder instance
+      ScheduleExpression: !Ref ScheduleExpression
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:ec2:runInstances
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: !Sub '{"LaunchTemplate":{"LaunchTemplateId":"${LaunchTemplate}","Version":"$Latest"},"MinCount":1,"MaxCount":1}'
+        RetryPolicy: { MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600 }
+
+Outputs:
+  Bucket: { Value: !Ref BuilderBucket }
+  TopicArn: { Value: !Ref Topic }
+  LaunchTemplateId: { Value: !Ref LaunchTemplate }
