@@ -168,3 +168,16 @@ describe("PMTilesWriter", () => {
     await w.abort();
   });
 });
+
+describe("geojson", () => {
+  const place = { id: "w1", name: "Park", category: "park", group: "outdoors", osm_tag: "leisure=park", lat: 10, lon: 20, bbox: [19, 9, 21, 11] as [number, number, number, number], tags: {}, distance_m: 5 };
+  it("puts lon,lat in the geometry and the rest in properties", async () => {
+    const { toFeature, toFeatureCollection } = await import("../src/shared/geojson");
+    const f = toFeature(place);
+    expect(f).toMatchObject({ type: "Feature", id: "w1", geometry: { type: "Point", coordinates: [20, 10] }, bbox: [19, 9, 21, 11] });
+    expect(f.properties).toMatchObject({ name: "Park", distance_m: 5 });
+    expect(f.properties).not.toHaveProperty("lat");
+    expect(f.properties).not.toHaveProperty("bbox");
+    expect(toFeatureCollection("v1", [place])).toMatchObject({ type: "FeatureCollection", version: "v1" });
+  });
+});

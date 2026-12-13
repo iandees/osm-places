@@ -3,12 +3,14 @@
  *
  *   GET /v1/places/nearby?lat=..&lon=..[&radius=250][&limit=20][&q=coffee][&category=cafe,food_drink]
  *   GET /v1/places/:id          e.g. /v1/places/n1234567, /v1/places/w89, /v1/places/r42
+ *   Add format=geojson (or Accept: application/geo+json) to /nearby and /:id for GeoJSON.
  *   GET /v1/meta                dataset version, build time, counts
  *   GET /                       API docs (HTML); /openapi.json is the spec. Both are public even when API_TOKEN is set.
  *
  * All responses carry the dataset `version` so check-ins can record what they were matched against.
  */
 import { docsHtml, openapi } from "./docs";
+import { toFeature, toFeatureCollection } from "../shared/geojson";
 import { PlacesStore, QueryError, type ObjectStore } from "../shared/query";
 
 export interface Env {
@@ -67,6 +69,18 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
   });
 }
 
+const GEOJSON = "application/geo+json; charset=utf-8";
+
+function wantsGeoJson(req: Request, p: URLSearchParams): boolean {
+  const f = p.get("format");
+  if (f !== null) {
+    if (f === "geojson") return true;
+    if (f === "json") return false;
+    throw new QueryError("format must be json or geojson");
+  }
+  return (req.headers.get("accept") ?? "").includes("application/geo+json");
+}
+
 function num(v: string | null): number | undefined {
   if (v === null || v === "") return undefined;
   return Number(v);
@@ -98,7 +112,10 @@ async function route(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
   const places = getStore(env);
-  const cacheable = { "cache-control": env.API_TOKEN ? "private, max-age=300" : "public, max-age=300" };
+  const geo = wantsGeoJson(req, url.searchParams);
+  // The representation depends on the Accept header, so tell caches.
+  const cacheable = { "cache-control": env.API_TOKEN ? "private, max-age=300" : "public, max-age=300", vary: "accept" };
+  const ct: Record<string, string> = geo ? { "content-type": GEOJSON } : {};
 
   if (path === "/v1/places/nearby") {
     const p = url.searchParams;
@@ -112,13 +129,14 @@ async function route(req: Request, env: Env): Promise<Response> {
       q: p.get("q") ?? undefined,
       categories,
     });
-    return json(result, 200, cacheable);
+    return json(geo ? toFeatureCollection(result.version, result.places) : result, 200, { ...cacheable, ...ct });
   }
 
   const m = /^\/v1\/places\/([^/]+)$/.exec(path);
   if (m) {
     const { version, place } = await places.get(decodeURIComponent(m[1]));
     if (!place) return json({ error: "not_found", version }, 404, cacheable);
+    if (geo) return json({ ...toFeature(place), version }, 200, { ...cacheable, ...ct });
     return json({ version, place }, 200, cacheable);
   }
 

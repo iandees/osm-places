@@ -42,6 +42,13 @@ const placeSchema = {
   },
 };
 
+const FORMAT_PARAM = {
+  name: "format",
+  in: "query",
+  schema: { type: "string", enum: ["json", "geojson"], default: "json" },
+  description: "`geojson` returns a GeoJSON FeatureCollection (or Feature for /places/{id}). `Accept: application/geo+json` does the same.",
+};
+
 const error = (description: string) => ({
   description,
   content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
@@ -68,6 +75,7 @@ export const openapi = {
           { name: "limit", in: "query", schema: { type: "integer", minimum: 1, maximum: NEARBY_MAX_LIMIT, default: NEARBY_DEFAULT_LIMIT } },
           { name: "q", in: "query", schema: { type: "string" }, description: "Text filter. Case- and accent-insensitive; matches names in every language, alt names and brand." },
           { name: "category", in: "query", schema: { type: "string" }, description: "Comma-separated categories and/or groups, e.g. `cafe,lodging`." },
+          FORMAT_PARAM,
         ],
         responses: {
           "200": {
@@ -89,7 +97,7 @@ export const openapi = {
     "/v1/places/{id}": {
       get: {
         summary: "A place by OSM id",
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", pattern: "^[nwr][0-9]+$" }, example: "w94400143" }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", pattern: "^[nwr][0-9]+$" }, example: "w94400143" }, FORMAT_PARAM],
         responses: {
           "200": {
             description: "The place",
@@ -173,6 +181,7 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <tr><td><code>limit</code></td><td>1&ndash;${NEARBY_MAX_LIMIT}. Default ${NEARBY_DEFAULT_LIMIT}.</td></tr>
 <tr><td><code>q</code></td><td>Text filter. Case- and accent-insensitive. Matches the name in any language, alternate names and brand.</td></tr>
 <tr><td><code>category</code></td><td>Comma-separated categories and/or groups, e.g. <code>cafe,lodging</code>.</td></tr>
+<tr><td><code>format</code></td><td><code>json</code> (default) or <code>geojson</code>. See <a href="#geojson">GeoJSON</a>.</td></tr>
 </table>
 <pre><code>{
   "version": "planet",
@@ -218,6 +227,10 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <tr><td><code>distance_m</code></td><td>Only in <code>/nearby</code>: meters from the query point.</td></tr>
 </table>
 <p>Groups: ${GROUPS.map((g) => `<code>${g}</code>`).join(" ")}.</p>
+
+<h2 id="geojson">GeoJSON</h2>
+<p>Add <code>format=geojson</code> (or send <code>Accept: application/geo+json</code>) to <code>/nearby</code> or <code>/places/{id}</code>. <code>/nearby</code> returns a <code>FeatureCollection</code> with a top-level <code>version</code>; <code>/places/{id}</code> returns a single <code>Feature</code> with <code>version</code>. Each feature has the OSM id as its <code>id</code>, a <code>Point</code> geometry (<code>[lon, lat]</code>), a <code>bbox</code> for areas, and every other place field in <code>properties</code>.</p>
+<pre><code>curl '${esc(base)}/places/nearby?lat=43.7384&amp;lon=7.4246&amp;q=casino&amp;format=geojson'</code></pre>
 
 <h2>Errors</h2>
 <p>Errors are JSON, <code>{"error": "message"}</code>. <code>400</code> for invalid parameters, <code>404</code> for an unknown id or route, <code>405</code> for non-GET methods, <code>401</code> if the deployment requires a bearer token, <code>503</code> if no dataset is published.</p>
