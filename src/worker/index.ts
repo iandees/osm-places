@@ -29,14 +29,25 @@ const CACHE_ORIGIN = "https://osm-places.cache";
 
 /**
  * R2 reads. Range reads only ever target versioned (immutable) objects, so they are also cached in the
- * colo's Cache API; the cache write is awaited (misses only) so it is never tied to another request's lifetime.
+ * colo's Cache API; cache writes happen after the response is sent (ctx.waitUntil).
  * Wrapped in a ChunkedStore, so range reads here are aligned 512 KB chunks.
  */
 class R2Store implements ObjectStore {
   constructor(private readonly bucket: R2Bucket) {}
 
+  /** Set per request; cache writes run under it so they are off the response path. */
+  waitUntil?: (p: Promise<unknown>) => void;
+
+  private defer(p: Promise<unknown>): Promise<unknown> | void {
+    const t0 = Date.now();
+    const safe = p
+      .catch((err) => console.warn("cache put failed", err))
+      .then(() => void (this.stats.putMs += Date.now() - t0));
+    return this.waitUntil ? this.waitUntil(safe) : safe;
+  }
+
   /** Diagnostics for the Server-Timing header: cumulative per isolate, diffed per request. */
-  readonly stats = { r2: 0, r2Ms: 0, cacheHits: 0 };
+  readonly stats = { r2: 0, r2Ms: 0, cacheHits: 0, putMs: 0 };
 
   async get(key: string): Promise<ArrayBuffer | null> {
     // The small per-version index files never change once published, so they can sit in the colo cache too.
@@ -56,11 +67,7 @@ class R2Store implements ObjectStore {
     this.stats.r2++;
     this.stats.r2Ms += Date.now() - t0;
     if (immutable && buf) {
-      try {
-        await caches.default.put(cacheKey, new Response(buf.slice(0), { headers: { "cache-control": "public, max-age=604800, immutable" } }));
-      } catch (err) {
-        console.warn("cache put failed", err);
-      }
+      await this.defer(caches.default.put(cacheKey, new Response(buf.slice(0), { headers: { "cache-control": "public, max-age=604800, immutable" } })));
     }
     return buf;
   }
@@ -79,11 +86,7 @@ class R2Store implements ObjectStore {
     const data = await obj.arrayBuffer();
     this.stats.r2++;
     this.stats.r2Ms += Date.now() - t0;
-    try {
-      await cache.put(cacheKey, new Response(data.slice(0), { headers: { "cache-control": "public, max-age=604800, immutable" } }));
-    } catch (err) {
-      console.warn("cache put failed", err);
-    }
+    await this.defer(cache.put(cacheKey, new Response(data.slice(0), { headers: { "cache-control": "public, max-age=604800, immutable" } })));
     return data;
   }
 }
@@ -92,8 +95,9 @@ class R2Store implements ObjectStore {
 let store: PlacesStore | undefined;
 let r2Store: R2Store | undefined;
 
-function getStore(env: Env): PlacesStore {
+function getStore(env: Env, ctx: ExecutionContext): PlacesStore {
   r2Store ??= new R2Store(env.PLACES);
+  r2Store.waitUntil = (p) => ctx.waitUntil(p);
   store ??= new PlacesStore(new ChunkedStore(r2Store), env.PREFIX ?? "places");
   return store;
 }
@@ -141,10 +145,10 @@ function timingSafeEqual(a: string, b: string): boolean {
   return crypto.subtle.timingSafeEqual(ab, bb);
 }
 
-async function route(req: Request, env: Env): Promise<Response> {
+async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
-  const places = getStore(env);
+  const places = getStore(env, ctx);
   const geo = wantsGeoJson(url.searchParams);
   const cacheable = { "cache-control": env.API_TOKEN ? "private, max-age=300" : "public, max-age=300" };
   const ct: Record<string, string> = geo ? { "content-type": GEOJSON } : {};
@@ -191,7 +195,7 @@ async function route(req: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const cors = corsHeaders(req, env);
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "method_not_allowed" }, 405, cors);
@@ -210,10 +214,10 @@ export default {
     }
 
     let res: Response;
-    const before = { ...(r2Store?.stats ?? { r2: 0, r2Ms: 0, cacheHits: 0 }) };
+    const before = { ...(r2Store?.stats ?? { r2: 0, r2Ms: 0, cacheHits: 0, putMs: 0 }) };
     const t0 = Date.now();
     try {
-      res = await route(req, env);
+      res = await route(req, env, ctx);
     } catch (err) {
       if (err instanceof QueryError) res = json({ error: err.message }, err.status);
       else {
@@ -227,7 +231,7 @@ export default {
     if (st) {
       res.headers.set(
         "server-timing",
-        `app;dur=${Date.now() - t0}, r2;dur=${st.r2Ms - before.r2Ms};desc="${st.r2 - before.r2} reads", edgecache;desc="${st.cacheHits - before.cacheHits} hits"`,
+        `app;dur=${Date.now() - t0}, r2;dur=${st.r2Ms - before.r2Ms};desc="${st.r2 - before.r2} reads", edgecache;desc="${st.cacheHits - before.cacheHits} hits", cacheput;dur=${st.putMs - before.putMs}`,
       );
     }
     return res;

@@ -29,7 +29,26 @@ fs.getRange = (key, offset, length) => {
   byFile[f] = (byFile[f] ?? 0) + 1;
   return origRange(key, offset, length);
 };
-const store = new PlacesStore(a.chunk ? new ChunkedStore(fs, { chunkSize: Number(process.env.CHUNK ?? 131072) }) : fs, "places"); // --chunk: read as the Worker does
+// Model R2: LAT_MS per read, CONC reads at once (set LAT_MS to enable).
+const latMs = Number(process.env.LAT_MS ?? 0);
+if (latMs) {
+  const conc = Number(process.env.CONC ?? 6);
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  const inner = fs.getRange.bind(fs);
+  fs.getRange = async (key, offset, length) => {
+    if (active >= conc) await new Promise<void>((r) => waiting.push(r));
+    active++;
+    await new Promise((r) => setTimeout(r, latMs));
+    try {
+      return await inner(key, offset, length);
+    } finally {
+      active--;
+      waiting.shift()?.();
+    }
+  };
+}
+const store = new PlacesStore(a.chunk ? new ChunkedStore(fs, { chunkSize: Number(process.env.CHUNK ?? 524288) }) : fs, "places"); // --chunk: read as the Worker does
 const t0 = performance.now();
 const { places } = await store.search({
   q: a.q,
