@@ -56,6 +56,17 @@ const placeSchema = {
   },
 };
 
+/** What a GeoJSON feature carries in `properties`: the place object minus what moved to the feature itself. */
+const { id: _id, lat: _lat, lon: _lon, bbox: _bbox, shape: _shape, ...placeProperties } = placeSchema.properties;
+const propertiesSchema = {
+  type: "object",
+  required: ["name", "category", "group", "osm_tag", "tags"],
+  properties: {
+    ...placeProperties,
+    center: { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2, description: "[lon, lat] representative point. Only on features whose geometry is an outline." },
+  },
+};
+
 const error = (description: string) => ({
   description,
   content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
@@ -159,6 +170,7 @@ export const openapi = {
   components: {
     schemas: {
       Place: placeSchema,
+      PlaceProperties: propertiesSchema,
       Feature: {
         type: "object",
         required: ["type", "id", "geometry", "properties"],
@@ -172,7 +184,7 @@ export const openapi = {
             properties: { type: { type: "string", enum: ["Point", "Polygon", "MultiPolygon"] }, coordinates: { type: "array", items: {}, description: "[lon, lat] for a Point" } },
           },
           bbox: { type: "array", items: { type: "number" }, description: "[west, south, east, north]; areas only." },
-          properties: { description: "The place object without id, lat, lon, bbox and shape. Outlined areas also have `center` [lon, lat].", type: "object" },
+          properties: { $ref: "#/components/schemas/PlaceProperties" },
         },
       },
       FeatureCollection: {
@@ -333,27 +345,68 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <h3><span class="get">GET</span> /healthz</h3>
 <p>Returns <code>{"ok":true}</code>.</p>
 
-<h2>The place object</h2>
-<p>Field names below; in GeoJSON, <code>id</code>, <code>lat</code>, <code>lon</code>, <code>bbox</code> and <code>shape</code> move to the feature's <code>id</code>, <code>geometry</code> and <code>bbox</code>, and the rest are <code>properties</code>.</p>
+<h2 id="place">The place object</h2>
+<p>A place is a GeoJSON <code>Feature</code>. The feature itself carries identity and location; everything else is in <code>properties</code>. Optional fields are left out, never <code>null</code>, so a missing key means &ldquo;not mapped&rdquo;.</p>
+
+<h3>On the feature</h3>
 <table>
 <tr><th>Field</th><th>Description</th></tr>
-<tr><td><code>id</code></td><td>OSM reference (<code>n</code>/<code>w</code>/<code>r</code> + number).</td></tr>
-<tr><td><code>name</code></td><td><code>name</code>, falling back to <code>brand</code>.</td></tr>
-<tr><td><code>names</code></td><td>Localized names by language code.</td></tr>
-<tr><td><code>alt_names</code></td><td>Other names people search by.</td></tr>
-<tr><td><code>category</code>, <code>group</code>, <code>osm_tag</code></td><td>Fine category (<code>cafe</code>), coarse group (<code>food_drink</code>), and the OSM tag it came from (<code>amenity=cafe</code>).</td></tr>
-<tr><td><code>lat</code>, <code>lon</code></td><td>The node, or a point inside the area.</td></tr>
-<tr><td><code>bbox</code></td><td><code>[west, south, east, north]</code>, areas only.</td></tr>
-<tr><td><code>shape</code></td><td>The outline (<code>Polygon</code> or <code>MultiPolygon</code>) of airports, universities and colleges, hospitals, malls, stadiums, theme parks, golf courses and nature reserves at least 300 m across, simplified to a few meters. In GeoJSON it is the geometry, and <code>center</code> in <code>properties</code> is the representative point.</td></tr>
-<tr><td><code>within</code></td><td>The campus-class areas this place lies inside, smallest first: <code>[{"id", "name", "category"}]</code>. Absent when there are none. Look the parent up with <code>/places/{id}</code>.</td></tr>
-<tr><td><code>address</code></td><td><code>housenumber</code>, <code>street</code>, <code>city</code>, <code>postcode</code>, <code>country</code>, ... when mapped.</td></tr>
-<tr><td><code>phone</code>, <code>website</code>, <code>email</code>, <code>opening_hours</code>, <code>cuisine</code></td><td>When mapped.</td></tr>
-<tr><td><code>brand</code>, <code>brand_wikidata</code>, <code>wikidata</code>, <code>wikipedia</code></td><td>When mapped.</td></tr>
-<tr><td><code>importance</code></td><td>0.01 to 1, from the number of Wikipedia articles about the place's Wikidata item (half that for its brand's item). Only places linked to Wikidata have it. Used to rank <code>/search</code> results without a location.</td></tr>
-<tr><td><code>tags</code></td><td>Raw OSM tags (minus <code>name:*</code>, <code>addr:*</code> and editor notes).</td></tr>
-<tr><td><code>distance_m</code></td><td>Only in <code>/nearby</code>: meters from the query point.</td></tr>
+<tr><td><code>id</code></td><td>OSM reference: <code>n</code> (node), <code>w</code> (way) or <code>r</code> (relation) plus the OSM id, e.g. <code>w94400143</code>. Stable across data updates unless the object is deleted or remapped; see <a href="#checkins">Storing check-ins</a>.</td></tr>
+<tr><td><code>geometry</code></td><td>A <code>Point</code> (<code>[lon, lat]</code>, longitude first) at the node itself, or for areas a point guaranteed to be inside them. Campus-class areas (see Outlines below) get their outline here instead, as a <code>Polygon</code> or <code>MultiPolygon</code>.</td></tr>
+<tr><td><code>bbox</code></td><td><code>[west, south, east, north]</code>. Only for places mapped as areas.</td></tr>
 </table>
-<p>Groups: ${GROUPS.map((g) => `<code>${g}</code>`).join(" ")}.</p>
+
+<h3>In <code>properties</code></h3>
+<table>
+<tr><th>Field</th><th>Description</th></tr>
+<tr><td colspan="2"><b>Always present</b></td></tr>
+<tr><td><code>name</code></td><td>The <code>name</code> tag, falling back to <code>brand</code>. Places with neither are not included.</td></tr>
+<tr><td><code>category</code></td><td>Fine-grained type, e.g. <code>cafe</code>, <code>museum</code>, <code>airport</code>.</td></tr>
+<tr><td><code>group</code></td><td>Coarse type, e.g. <code>food_drink</code>. One of: ${GROUPS.map((g) => `<code>${g}</code>`).join(", ")}.</td></tr>
+<tr><td><code>osm_tag</code></td><td>The OSM tag the category came from, e.g. <code>amenity=cafe</code>.</td></tr>
+<tr><td><code>tags</code></td><td>The raw OSM tags, minus <code>name:*</code>, <code>addr:*</code> and editor notes (<code>source</code>, <code>note</code>, <code>fixme</code>). The other fields are derived from these; use them for anything not covered here.</td></tr>
+<tr><td colspan="2"><b>Names</b></td></tr>
+<tr><td><code>names</code></td><td>Localized names by language code, from <code>name:xx</code> tags: <code>{"de": "&hellip;", "zh-Hans": "&hellip;"}</code>. All of them are searchable.</td></tr>
+<tr><td><code>alt_names</code></td><td>Other names people may search by: <code>alt_name</code>, <code>short_name</code>, <code>old_name</code>, <code>official_name</code>.</td></tr>
+<tr><td colspan="2"><b>Contact and details, when mapped</b></td></tr>
+<tr><td><code>address</code></td><td>An object with any of <code>housenumber</code>, <code>street</code>, <code>unit</code>, <code>place</code>, <code>suburb</code>, <code>city</code>, <code>district</code>, <code>state</code>, <code>province</code>, <code>postcode</code>, <code>country</code> (ISO code), <code>full</code>. Built from <code>addr:*</code> tags; the parts are as mapped, not geocoded.</td></tr>
+<tr><td><code>phone</code>, <code>website</code>, <code>email</code></td><td>As mapped.</td></tr>
+<tr><td><code>opening_hours</code></td><td>OSM <a href="https://wiki.openstreetmap.org/wiki/Key:opening_hours">opening_hours</a> syntax, e.g. <code>Mo-Fr 08:00-17:00</code>. Not parsed or checked against the current time.</td></tr>
+<tr><td><code>cuisine</code></td><td>List of cuisines, e.g. <code>["italian", "pizza"]</code>.</td></tr>
+<tr><td colspan="2"><b>Links to other data</b></td></tr>
+<tr><td><code>wikidata</code>, <code>wikipedia</code></td><td>Wikidata item (<code>Q1779905</code>) and Wikipedia article (<code>fr:Casino de Monte-Carlo</code>).</td></tr>
+<tr><td><code>brand</code>, <code>brand_wikidata</code></td><td>The chain, and its Wikidata item.</td></tr>
+<tr><td><code>importance</code></td><td>0.01 to 1: how widely the place is covered on Wikipedia (the number of articles about its Wikidata item, log-scaled; half that when only its brand has one). Only places linked to Wikidata have it, a minority of places. Ranks <code>/search</code> results when you give no location.</td></tr>
+<tr><td colspan="2"><b>Campus areas</b></td></tr>
+<tr><td><code>center</code></td><td><code>[lon, lat]</code>: the representative point. Only when <code>geometry</code> is an outline, since the geometry then no longer says where the place &ldquo;is&rdquo;.</td></tr>
+<tr><td><code>within</code></td><td>The campus areas this place lies inside, smallest first: <code>[{"id", "name", "category"}]</code>. A cafe on a campus lists the university, then the nature reserve around it. Absent when there are none. Fetch the parent with <code>/places/{id}</code>.</td></tr>
+<tr><td colspan="2"><b>Query-specific</b></td></tr>
+<tr><td><code>distance_m</code></td><td>Only in <code>/nearby</code>: meters from the query point, rounded. <code>0</code> means the point is inside the area.</td></tr>
+</table>
+<p><b>Outlines.</b> Airports, universities and colleges, hospitals, malls, stadiums, theme parks, golf courses and nature reserves that are at least 300 m across come with their outline as the feature's geometry, simplified to a few meters and capped at 400 vertices. Smaller or other areas have a point and a <code>bbox</code> only.</p>
+
+<h3>Example</h3>
+<pre><code>{
+  "type": "Feature",
+  "id": "n4416197079",
+  "geometry": { "type": "Point", "coordinates": [7.428023, 43.7391605] },
+  "properties": {
+    "name": "Casino de Monte Carlo",
+    "category": "casino",
+    "group": "nightlife",
+    "osm_tag": "amenity=casino",
+    "names": { "de": "Casino Monte Carlo", "en": "Monte-Carlo Casino and Opera House", "zh": "蒙特卡洛大赌场" },
+    "address": { "street": "Place du Casino", "postcode": "98000", "city": "Monaco", "country": "MC" },
+    "phone": "+377 98 06 21 21",
+    "website": "https://www.casinomontecarlo.com/",
+    "opening_hours": "14:00-04:00",
+    "wikidata": "Q1779905",
+    "wikipedia": "fr:Casino de Monte-Carlo",
+    "importance": 0.63,
+    "tags": { "amenity": "casino", "tourism": "attraction", "wheelchair": "limited", "...": "..." }
+  }
+}</code></pre>
+<p>An airport, for comparison: <code>geometry</code> is a <code>Polygon</code>, <code>bbox</code> is set, and <code>properties.center</code> holds its representative point.</p>
 
 <h2 id="geojson">Response format</h2>
 <p>Every place endpoint returns GeoJSON (<code>application/geo+json</code>): a <code>FeatureCollection</code> with a top-level <code>version</code>, or for <code>/places/{id}</code> a single <code>Feature</code> with <code>version</code>. Each feature has the OSM id as its <code>id</code> and every other place field in <code>properties</code>. The geometry is a <code>Point</code> (<code>[lon, lat]</code>) for most places, and the outline (<code>Polygon</code> or <code>MultiPolygon</code>) for campus-class areas; areas also have a <code>bbox</code>, and outlined ones a <code>center</code> property with the representative point.</p>
@@ -366,7 +419,7 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <p>Input limits: <code>q</code> up to 100 characters and 8 terms (Chinese and Japanese count each pair of characters as a term), up to 20 <code>category</code> values, <code>limit</code> up to 100, <code>radius</code> up to 2000 m.</p>
 <p>Heavy or scheduled use: ask for an API key and send it as <code>Authorization: Bearer &lt;key&gt;</code> for a larger budget. A wrong key is a <code>401</code>, never silently anonymous. Please send a descriptive <code>User-Agent</code> from scripts.</p>
 
-<h2>Storing check-ins</h2>
+<h2 id="checkins">Storing check-ins</h2>
 <p>OSM ids aren't perfectly stable: a node may be redrawn as a building, and the data is replaced by periodic full re-imports. Store the <code>version</code> with each check-in, plus the place's <code>id</code>, <code>name</code>, <code>lat</code> and <code>lon</code> at that time. If a later lookup returns 404, re-match with <code>/nearby?q=&lt;old name&gt;</code> around the saved coordinates.</p>
 
 <h2>Caching and CORS</h2>
