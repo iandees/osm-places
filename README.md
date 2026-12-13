@@ -4,7 +4,7 @@ OpenStreetMap places and POIs, built from a planet (or any) extract into tiled a
 
 ```
 planet.osm.pbf ──osmium tags-filter──► filtered.pbf ──osmium export──► GeoJSON lines
-      ──normalize (TS)──► Place objects ──bucket by region──► sorted tiles
+      ──normalize (TS)──► place records ──bucket by region──► sorted tiles
       ──► places.pmtiles + ids.bin/ids.idx + meta.json ──upload──► R2 ──► Worker ──► your app
 ```
 
@@ -12,30 +12,37 @@ planet.osm.pbf ──osmium tags-filter──► filtered.pbf ──osmium expor
 
 Workers can't run PostGIS, and R2 is object storage, so the data is laid out for **byte-range reads**:
 
-- **`places.pmtiles`**: one [PMTiles v3](https://github.com/protomaps/PMTiles) archive. Every z15 tile (about 1.2 km at the equator) that has places is a gzip'd JSON array of `Place` objects. Tiles are stored in Hilbert-curve order behind a two-level directory. A cold "nearby" query costs about 3 small R2 reads (header+root, leaf directory, tile), and after that only tile reads, which are cached in the isolate and in the colo Cache API.
+- **`places.pmtiles`**: one [PMTiles v3](https://github.com/protomaps/PMTiles) archive. Every z15 tile (about 1.2 km at the equator) that has places is a gzip'd JSON array of place records (the Worker serves them as GeoJSON features). Tiles are stored in Hilbert-curve order behind a two-level directory. A cold "nearby" query costs about 3 small R2 reads (header+root, leaf directory, tile), and after that only tile reads, which are cached in the isolate and in the colo Cache API.
 - **`ids.bin` / `ids.idx`**: a sorted `place id → tile` index for `GET /v1/places/:id`. The Worker keeps the small block index (8 bytes per 4096 places, about 60 KB for the planet) in memory, so a lookup is one 48 KB range read plus the tile read.
 - **`areas.pmtiles`** (optional, `meta.areas`): the campus-class areas (airports, universities and colleges, hospitals, malls, stadiums, theme parks, golf courses, nature reserves; at least 300 m across) with their outlines, at zooms 12, 10, 8 and 6. A place lives only in the tile of its representative point, so a point inside a big campus would never find it. Here each area is in every tile its bbox covers, at the finest zoom where that is at most 64 tiles, so "which campus is this point in?" is one tile read per zoom plus a point-in-polygon test.
 - **Versioned prefixes** (`places/<version>/…`) plus a `places/current.json` pointer, written last. Re-imports are atomic: the Worker re-reads the pointer every 60 s and keeps serving the old version until the new one is complete.
 
-## The Place object
+## What the API returns
+
+Every place is a GeoJSON Feature (`application/geo+json`). The OSM reference is the feature `id`, the geometry is a Point (or the outline, for campus-class areas), and everything else is in `properties`:
 
 ```jsonc
 {
-  "id": "n1234567",            // OSM type + id: n=node, w=way, r=relation. Stable across re-imports.
-  "name": "Blue Bottle Coffee", // name, falling back to brand
-  "names": { "ja": "ブルーボトルコーヒー" },   // name:xx
-  "alt_names": ["…"],          // alt_name, short_name, official_name, old_name, …
-  "category": "cafe",          // fine-grained
-  "group": "food_drink",       // coarse: food_drink, shopping, lodging, culture, outdoors, transport, …
-  "osm_tag": "amenity=cafe",
-  "lat": 37.776, "lon": -122.423,  // node position, or a point guaranteed inside the area
-  "bbox": [w, s, e, n],        // areas only
-  "address": { "housenumber": "315", "street": "Linden Street", "city": "San Francisco", "postcode": "94102" },
-  "phone": "…", "website": "…", "email": "…", "opening_hours": "…",
-  "cuisine": ["coffee_shop"], "brand": "…", "brand_wikidata": "Q…", "wikidata": "Q…", "wikipedia": "…",
-  "tags": { /* raw OSM tags minus name:*, addr:* and source/note/fixme-style bookkeeping */ }
+  "type": "Feature",
+  "id": "n1234567",              // n=node, w=way, r=relation. Stable across re-imports.
+  "geometry": { "type": "Point", "coordinates": [-122.423, 37.776] },  // node, or a point inside the area
+  "bbox": [w, s, e, n],          // areas only
+  "properties": {
+    "name": "Blue Bottle Coffee",   // name, falling back to brand
+    "category": "cafe",             // fine-grained
+    "group": "food_drink",          // coarse
+    "osm_tag": "amenity=cafe",
+    "names": { "ja": "ブルーボトルコーヒー" },
+    "address": { "housenumber": "315", "street": "Linden Street", "city": "San Francisco", "postcode": "94102" },
+    "opening_hours": "…", "website": "…",
+    "wikidata": "Q…", "importance": 0.2,
+    "within": [{ "id": "w…", "name": "…", "category": "university" }],  // campus areas it lies inside
+    "tags": { /* raw OSM tags minus name:*, addr:* and bookkeeping */ }
+  }
 }
 ```
+
+Optional fields are omitted when not mapped. The full field reference, with an example, is on the API docs page (`/#place`, also served as `/openapi.json`).
 
 Which features become places, and their category and group, is defined in one table: [`src/builder/categories.ts`](src/builder/categories.ts). The osmium pre-filter is generated from the same table. A feature needs a `name` (or `brand`) and a key/value that isn't excluded. Benches, parking, ATMs, toilets and similar are excluded.
 
