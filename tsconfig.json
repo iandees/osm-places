@@ -10,5 +10,6 @@
     "types": ["node"],
     "noEmit": true
   },
-  "include": ["src/shared", "src/builder", "test", "scripts"]
+  "include": ["src/shared", "src/builder", "test", "scripts"],
+  "exclude": ["test/worker.test.ts"]
 }

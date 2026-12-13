@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ChunkedStore } from "../src/shared/chunked";
 import { writeImportanceFile } from "../src/builder/importance";
-import { PlacesStore, QueryError } from "../src/shared/query";
+import { MAX_CATEGORIES, MAX_Q_CHARS, MAX_QUERY_TERMS, PlacesStore, QueryError } from "../src/shared/query";
 import { FsStore } from "./fs-store";
 
 const root = mkdtempSync(join(tmpdir(), "osm-places-e2e-"));
@@ -203,6 +203,24 @@ describe("built dataset", () => {
       const some = (await store.nearby(near)).places[0];
       expect(await chunked.get(some.id)).toEqual(await store.get(some.id));
     });
+  });
+});
+
+describe("input caps", () => {
+  it("rejects over-long, over-wide and over-categorized queries", async () => {
+    await expect(store.search({ q: "a".repeat(MAX_Q_CHARS + 1) })).rejects.toThrow(/at most/);
+    await expect(store.search({ q: Array.from({ length: MAX_QUERY_TERMS + 1 }, (_, i) => `word${i}`).join(" ") })).rejects.toThrow(/too many terms/);
+    // Chinese text makes a term per character pair, so a short-looking query can still be too wide.
+    await expect(store.search({ q: "東京都千代田区丸の内" })).rejects.toThrow(/too many terms/);
+    const cats = Array.from({ length: MAX_CATEGORIES + 1 }, (_, i) => `c${i}`);
+    await expect(store.search({ q: "bakery", categories: cats })).rejects.toThrow(/categories/);
+    await expect(store.nearby({ ...SF, q: "x".repeat(MAX_Q_CHARS + 1) })).rejects.toThrow(/at most/);
+    await expect(store.nearby({ ...SF, categories: cats })).rejects.toThrow(/categories/);
+  });
+
+  it("accepts queries at the limits", async () => {
+    await expect(store.search({ q: "tartine bakery san francisco cafe the one two" })).resolves.toBeDefined();
+    await expect(store.search({ q: "a".repeat(MAX_Q_CHARS) })).resolves.toBeDefined();
   });
 });
 

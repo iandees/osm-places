@@ -11,6 +11,7 @@
  * All responses carry the dataset `version` so check-ins can record what they were matched against.
  */
 import { docsHtml, openapi } from "./docs";
+import { MAX_ID_CHARS, RETRY_AFTER_S, requestWeight } from "./limits";
 import { toFeature, toFeatureCollection } from "../shared/geojson";
 import { ChunkedStore } from "../shared/chunked";
 import { PlacesStore, QueryError, type ObjectStore } from "../shared/query";
@@ -21,6 +22,14 @@ export interface Env {
   PREFIX?: string;
   /** Optional shared secret; when set, requests need `Authorization: Bearer <API_TOKEN>`. */
   API_TOKEN?: string;
+  /**
+   * Optional keys for heavy users, JSON `{"name": "token"}`. A valid `Authorization: Bearer <token>` moves the request to
+   * the larger RL_KEYED budget; a wrong token is a 401. Without a header the request is anonymous (budget per IP).
+   */
+  API_KEYS?: string;
+  /** Rate limiters (wrangler.toml [[ratelimits]]). Unbound = unlimited, which is how local dev and tests run. */
+  RL_ANON?: RateLimit;
+  RL_KEYED?: RateLimit;
   /** Comma-separated allowed CORS origins, or "*". Unset disables CORS headers. */
   CORS_ORIGINS?: string;
 }
@@ -137,12 +146,15 @@ function corsHeaders(req: Request, env: Env): Record<string, string> {
   };
 }
 
+/** Constant-time for equal lengths (the length itself is not secret). Portable: Node has no crypto.subtle.timingSafeEqual. */
 function timingSafeEqual(a: string, b: string): boolean {
   const enc = new TextEncoder();
   const ab = enc.encode(a);
   const bb = enc.encode(b);
   if (ab.length !== bb.length) return false;
-  return crypto.subtle.timingSafeEqual(ab, bb);
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
+  return diff === 0;
 }
 
 async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -183,6 +195,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
 
   const m = /^\/v1\/places\/([^/]+)$/.exec(path);
   if (m) {
+    if (m[1].length > MAX_ID_CHARS * 3) throw new QueryError("id is too long");
     const { version, place } = await places.get(decodeURIComponent(m[1]));
     if (!place) return json({ error: "not_found", version }, 404, cacheable);
     if (geo) return json({ ...toFeature(place), version }, 200, { ...cacheable, ...ct });
@@ -190,8 +203,36 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   }
 
   if (path === "/v1/meta") return json(await places.meta(), 200, { "cache-control": "public, max-age=60" });
-  if (path === "/healthz") return json({ ok: true });
   return json({ error: "not_found" }, 404);
+}
+
+/** Who is calling: a named key (valid bearer token) or an anonymous client identified by IP. */
+function identify(req: Request, env: Env): { keyed: boolean; key: string } | "unauthorized" {
+  const auth = req.headers.get("authorization");
+  if (auth) {
+    const keys: Record<string, string> = env.API_KEYS ? JSON.parse(env.API_KEYS) : {};
+    if (env.API_TOKEN) keys["api-token"] = env.API_TOKEN;
+    for (const [name, token] of Object.entries(keys)) if (timingSafeEqual(auth, `Bearer ${token}`)) return { keyed: true, key: name };
+    return "unauthorized";
+  }
+  if (env.API_TOKEN) return "unauthorized"; // closed mode: no anonymous access at all
+  return { keyed: false, key: req.headers.get("cf-connecting-ip") ?? "unknown" };
+}
+
+/**
+ * Charges `weight` units to `key`, one limiter call per unit: the `delta` option is accepted by the binding but
+ * did not count (observed: weight-2 requests tripped a 300 budget after 302 requests, not 150). A refused call
+ * adds nothing, so stop at the first one. Fails open if the limiter itself errors, so an outage there cannot take
+ * the API down.
+ */
+async function withinBudget(limiter: RateLimit, key: string, weight: number): Promise<boolean> {
+  try {
+    for (let i = 0; i < weight; i++) if (!(await limiter.limit({ key })).success) return false;
+    return true;
+  } catch (err) {
+    console.warn("rate limiter failed", err);
+    return true;
+  }
 }
 
 export default {
@@ -208,16 +249,22 @@ export default {
     }
     if (pathname === "/openapi.json") return json(openapi, 200, { "cache-control": "public, max-age=300", ...cors });
 
-    if (env.API_TOKEN) {
-      const auth = req.headers.get("authorization") ?? "";
-      if (!timingSafeEqual(auth, `Bearer ${env.API_TOKEN}`)) return json({ error: "unauthorized" }, 401, cors);
-    }
+    if (pathname === "/healthz") return json({ ok: true }, 200, cors);
 
     let res: Response;
     const before = { ...(r2Store?.stats ?? { r2: 0, r2Ms: 0, cacheHits: 0, putMs: 0 }) };
     const t0 = Date.now();
     try {
-      res = await route(req, env, ctx);
+      const who = identify(req, env);
+      if (who === "unauthorized") res = json({ error: "unauthorized" }, 401);
+      else {
+        const u = new URL(req.url);
+        const limiter = who.keyed ? env.RL_KEYED : env.RL_ANON;
+        const ok = limiter ? await withinBudget(limiter, who.key, requestWeight(u.pathname.replace(/\/+$/, ""), u.searchParams.has("lat"))) : true;
+        res = ok
+          ? await route(req, env, ctx)
+          : json({ error: "rate_limited", retry_after: RETRY_AFTER_S }, 429, { "retry-after": String(RETRY_AFTER_S), "cache-control": "no-store" });
+      }
     } catch (err) {
       if (err instanceof QueryError) res = json({ error: err.message }, err.status);
       else {

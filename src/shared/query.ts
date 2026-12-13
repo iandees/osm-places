@@ -68,6 +68,16 @@ export const NEARBY_MAX_RADIUS = 2000;
 export const NEARBY_DEFAULT_LIMIT = 20;
 export const NEARBY_MAX_LIMIT = 100;
 
+/** Input caps: every term is an index lookup and CJK text makes one term per character pair, so q must stay short. */
+export const MAX_Q_CHARS = 100;
+export const MAX_QUERY_TERMS = 8;
+export const MAX_CATEGORIES = 20;
+
+function checkInputs(q: string | undefined, categories: string[] | undefined): void {
+  if ((q ?? "").length > MAX_Q_CHARS) throw new QueryError(`q must be at most ${MAX_Q_CHARS} characters`);
+  if ((categories?.length ?? 0) > MAX_CATEGORIES) throw new QueryError(`at most ${MAX_CATEGORIES} categories`);
+}
+
 export class QueryError extends Error {
   constructor(
     message: string,
@@ -199,6 +209,7 @@ export class PlacesStore {
     if (!Number.isInteger(limit) || limit < 1 || limit > NEARBY_MAX_LIMIT)
       throw new QueryError(`limit must be an integer between 1 and ${NEARBY_MAX_LIMIT}`);
 
+    checkInputs(query.q, query.categories);
     const ds = await this.dataset();
     const tiles = tilesCoveringCircle(lat, lon, radius, ds.meta.zoom);
     const batches = await Promise.all(
@@ -238,8 +249,10 @@ export class PlacesStore {
     const limit = query.limit ?? SEARCH_DEFAULT_LIMIT;
     if (!Number.isInteger(limit) || limit < 1 || limit > SEARCH_MAX_LIMIT)
       throw new QueryError(`limit must be an integer between 1 and ${SEARCH_MAX_LIMIT}`);
+    checkInputs(query.q, query.categories);
     const terms = queryTerms(query.q ?? "");
     if (!terms.length) throw new QueryError("q needs at least one word of two or more characters");
+    if (terms.length > MAX_QUERY_TERMS) throw new QueryError(`q has too many terms (at most ${MAX_QUERY_TERMS}; Chinese and Japanese count each character pair)`);
 
     const ds = await this.dataset();
     if (!ds.meta.search) await this.refreshMeta(ds); // an index may have been added to this version since it was loaded
