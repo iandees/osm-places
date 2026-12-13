@@ -207,6 +207,20 @@ describe("built dataset", () => {
   });
 });
 
+describe("dataset loading", () => {
+  it("leaves no storage read running once the dataset is loaded", async () => {
+    // A read that outlives the request which started it is dropped by Workers, and anything waiting on it hangs.
+    let running = 0;
+    const slow = {
+      get: async (k: string) => { running++; await new Promise((r) => setTimeout(r, 5)); try { return await fs.get(k); } finally { running--; } },
+      getRange: async (k: string, o: number, l: number) => { running++; await new Promise((r) => setTimeout(r, 30)); try { return await fs.getRange(k, o, l); } finally { running--; } },
+    };
+    const fresh = new PlacesStore(slow, "places");
+    await fresh.meta();
+    expect(running).toBe(0);
+  });
+});
+
 describe("input caps", () => {
   it("rejects over-long, over-wide and over-categorized queries", async () => {
     await expect(store.search({ q: "a".repeat(MAX_Q_CHARS + 1) })).rejects.toThrow(/at most/);

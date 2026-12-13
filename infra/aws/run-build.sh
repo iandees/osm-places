@@ -90,7 +90,7 @@ for i in $(seq 1 12); do   # the Worker re-reads the version pointer every 60 s
   sleep 15
 done
 [ "$LIVE_VERSION" = "$VERSION" ] || { echo "live version is $LIVE_VERSION, expected $VERSION"; exit 1; }
-curl -fsS "$API_URL/v1/places/nearby?lat=43.7384&lon=7.4246&radius=500&limit=1&format=json" | grep -q '"places":\[{' || { echo "nearby smoke test failed"; exit 1; }
-curl -fsS "$API_URL/v1/places/search?q=starbucks&lat=41.8827&lon=-87.6233&limit=1&format=json" | grep -q '"places":\[{' || { echo "search smoke test failed"; exit 1; }
+curl -fsS "$API_URL/v1/places/nearby?lat=43.7384&lon=7.4246&radius=500&limit=1" | grep -q '"features":\[{' || { echo "nearby smoke test failed"; exit 1; }
+curl -fsS "$API_URL/v1/places/search?q=starbucks&lat=41.8827&lon=-87.6233&limit=1" | grep -q '"features":\[{' || { echo "search smoke test failed"; exit 1; }
 STATUS="ok: published $VERSION"
 echo "== $(date -u +%T) done"

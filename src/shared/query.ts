@@ -162,13 +162,15 @@ export class PlacesStore {
     };
     const archive = new PMTiles(source, new SharedPromiseCache(1024));
     // Start reading the archive header and root directory while meta.json loads: one round trip instead of two.
-    // (If meta.json turns out to be unusable the header read is simply dropped.)
-    const header = archive.getHeader();
-    header.catch(() => {});
+    // The header read is shared with later requests through the archive's cache, so THIS request must
+    // outlive it: Workers drop a promise that settles after the request that created it has ended, and
+    // everyone waiting on it would hang (a /meta call that returned early did exactly that).
+    const header = archive.getHeader().then(() => {}, () => {});
     const metaBuf = await this.store.get(this.key(version, META_FILE));
     if (!metaBuf) throw new QueryError(`Dataset ${version} is missing ${META_FILE}`, 503);
     const meta = JSON.parse(new TextDecoder().decode(metaBuf)) as BuildMeta;
     if (meta.format !== FORMAT) throw new QueryError(`Unsupported dataset format ${meta.format}`, 503);
+    await header;
     return { version, meta, archive, tiles: new Map() };
   }
 
