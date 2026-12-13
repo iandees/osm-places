@@ -3,7 +3,7 @@
  *
  *   GET /v1/places/nearby?lat=..&lon=..[&radius=250][&limit=20][&q=coffee][&category=cafe,food_drink]
  *   GET /v1/places/:id          e.g. /v1/places/n1234567, /v1/places/w89, /v1/places/r42
- *   Add format=geojson (or Accept: application/geo+json) to /nearby and /:id for GeoJSON.
+ *   /nearby and /:id return GeoJSON by default; format=json gives the plain place objects.
  *   GET /v1/meta                dataset version, build time, counts
  *   GET /                       API docs (HTML); /openapi.json is the spec. Both are public even when API_TOKEN is set.
  *
@@ -71,14 +71,11 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
 
 const GEOJSON = "application/geo+json; charset=utf-8";
 
-function wantsGeoJson(req: Request, p: URLSearchParams): boolean {
+function wantsGeoJson(p: URLSearchParams): boolean {
   const f = p.get("format");
-  if (f !== null) {
-    if (f === "geojson") return true;
-    if (f === "json") return false;
-    throw new QueryError("format must be json or geojson");
-  }
-  return (req.headers.get("accept") ?? "").includes("application/geo+json");
+  if (f === null || f === "geojson") return true;
+  if (f === "json") return false;
+  throw new QueryError("format must be geojson or json");
 }
 
 function num(v: string | null): number | undefined {
@@ -112,9 +109,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
   const places = getStore(env);
-  const geo = wantsGeoJson(req, url.searchParams);
-  // The representation depends on the Accept header, so tell caches.
-  const cacheable = { "cache-control": env.API_TOKEN ? "private, max-age=300" : "public, max-age=300", vary: "accept" };
+  const geo = wantsGeoJson(url.searchParams);
+  const cacheable = { "cache-control": env.API_TOKEN ? "private, max-age=300" : "public, max-age=300" };
   const ct: Record<string, string> = geo ? { "content-type": GEOJSON } : {};
 
   if (path === "/v1/places/nearby") {

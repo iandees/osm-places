@@ -45,8 +45,8 @@ const placeSchema = {
 const FORMAT_PARAM = {
   name: "format",
   in: "query",
-  schema: { type: "string", enum: ["json", "geojson"], default: "json" },
-  description: "`geojson` returns a GeoJSON FeatureCollection (or Feature for /places/{id}). `Accept: application/geo+json` does the same.",
+  schema: { type: "string", enum: ["geojson", "json"], default: "geojson" },
+  description: "Default `geojson`: a FeatureCollection (a Feature for /places/{id}). `json` returns plain place objects.",
 };
 
 const error = (description: string) => ({
@@ -79,13 +79,10 @@ export const openapi = {
         ],
         responses: {
           "200": {
-            description: "Matching places",
+            description: "Matching places (GeoJSON by default; `format=json` returns `{version, places}`)",
             content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: { version: { type: "string" }, places: { type: "array", items: { $ref: "#/components/schemas/Place" } } },
-                },
+              "application/geo+json": {
+                schema: { $ref: "#/components/schemas/FeatureCollection" },
               },
             },
           },
@@ -100,12 +97,8 @@ export const openapi = {
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", pattern: "^[nwr][0-9]+$" }, example: "w94400143" }, FORMAT_PARAM],
         responses: {
           "200": {
-            description: "The place",
-            content: {
-              "application/json": {
-                schema: { type: "object", properties: { version: { type: "string" }, place: { $ref: "#/components/schemas/Place" } } },
-              },
-            },
+            description: "The place as a GeoJSON Feature (`format=json` returns `{version, place}`)",
+            content: { "application/geo+json": { schema: { $ref: "#/components/schemas/Feature" } } },
           },
           "400": error("Malformed id"),
           "404": error("Not a place in this dataset version"),
@@ -123,6 +116,22 @@ export const openapi = {
   components: {
     schemas: {
       Place: placeSchema,
+      Feature: {
+        type: "object",
+        required: ["type", "id", "geometry", "properties"],
+        properties: {
+          type: { type: "string", enum: ["Feature"] },
+          id: { type: "string", example: "w94400143" },
+          version: { type: "string", description: "Only on /places/{id}." },
+          geometry: { type: "object", properties: { type: { type: "string", enum: ["Point"] }, coordinates: { type: "array", items: { type: "number" }, description: "[lon, lat]" } } },
+          bbox: { type: "array", items: { type: "number" }, description: "[west, south, east, north]; areas only." },
+          properties: { description: "The place object without id, lat, lon and bbox.", type: "object" },
+        },
+      },
+      FeatureCollection: {
+        type: "object",
+        properties: { type: { type: "string", enum: ["FeatureCollection"] }, version: { type: "string" }, features: { type: "array", items: { $ref: "#/components/schemas/Feature" } } },
+      },
       Error: { type: "object", properties: { error: { type: "string" } } },
       Meta: {
         type: "object",
@@ -181,27 +190,31 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <tr><td><code>limit</code></td><td>1&ndash;${NEARBY_MAX_LIMIT}. Default ${NEARBY_DEFAULT_LIMIT}.</td></tr>
 <tr><td><code>q</code></td><td>Text filter. Case- and accent-insensitive. Matches the name in any language, alternate names and brand.</td></tr>
 <tr><td><code>category</code></td><td>Comma-separated categories and/or groups, e.g. <code>cafe,lodging</code>.</td></tr>
-<tr><td><code>format</code></td><td><code>json</code> (default) or <code>geojson</code>. See <a href="#geojson">GeoJSON</a>.</td></tr>
+<tr><td><code>format</code></td><td><code>geojson</code> (default) or <code>json</code>. See <a href="#geojson">Response format</a>.</td></tr>
 </table>
 <pre><code>{
+  "type": "FeatureCollection",
   "version": "planet",
-  "places": [
+  "features": [
     {
+      "type": "Feature",
       "id": "n4416197079",
-      "name": "Casino de Monte Carlo",
-      "category": "casino",
-      "group": "nightlife",
-      "osm_tag": "amenity=casino",
-      "lat": 43.7396, "lon": 7.4276,
-      "address": { "city": "Monaco", "country": "MC" },
-      "tags": { "amenity": "casino" },
-      "distance_m": 288
+      "geometry": { "type": "Point", "coordinates": [7.4276, 43.7396] },
+      "properties": {
+        "name": "Casino de Monte Carlo",
+        "category": "casino",
+        "group": "nightlife",
+        "osm_tag": "amenity=casino",
+        "address": { "city": "Monaco", "country": "MC" },
+        "tags": { "amenity": "casino" },
+        "distance_m": 288
+      }
     }
   ]
 }</code></pre>
 
 <h3><span class="get">GET</span> /v1/places/{id}</h3>
-<p>One place by OSM id: <code>n123</code> (node), <code>w456</code> (way) or <code>r789</code> (relation). Returns <code>{"version", "place"}</code>, or 404 if the object isn't a place in this dataset version.</p>
+<p>One place by OSM id: <code>n123</code> (node), <code>w456</code> (way) or <code>r789</code> (relation). Returns a GeoJSON <code>Feature</code> (with <code>version</code>), or 404 if the object isn't a place in this dataset version.</p>
 <pre><code>curl '${esc(base)}/places/w94400143'</code></pre>
 
 <h3><span class="get">GET</span> /v1/meta</h3>
@@ -211,6 +224,7 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <p>Returns <code>{"ok":true}</code>.</p>
 
 <h2>The place object</h2>
+<p>Field names below; in GeoJSON, <code>id</code>, <code>lat</code>, <code>lon</code> and <code>bbox</code> move to the feature's <code>id</code>, <code>geometry</code> and <code>bbox</code>, and the rest are <code>properties</code>.</p>
 <table>
 <tr><th>Field</th><th>Description</th></tr>
 <tr><td><code>id</code></td><td>OSM reference (<code>n</code>/<code>w</code>/<code>r</code> + number).</td></tr>
@@ -228,9 +242,8 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 </table>
 <p>Groups: ${GROUPS.map((g) => `<code>${g}</code>`).join(" ")}.</p>
 
-<h2 id="geojson">GeoJSON</h2>
-<p>Add <code>format=geojson</code> (or send <code>Accept: application/geo+json</code>) to <code>/nearby</code> or <code>/places/{id}</code>. <code>/nearby</code> returns a <code>FeatureCollection</code> with a top-level <code>version</code>; <code>/places/{id}</code> returns a single <code>Feature</code> with <code>version</code>. Each feature has the OSM id as its <code>id</code>, a <code>Point</code> geometry (<code>[lon, lat]</code>), a <code>bbox</code> for areas, and every other place field in <code>properties</code>.</p>
-<pre><code>curl '${esc(base)}/places/nearby?lat=43.7384&amp;lon=7.4246&amp;q=casino&amp;format=geojson'</code></pre>
+<h2 id="geojson">Response format</h2>
+<p><code>/nearby</code> and <code>/places/{id}</code> return GeoJSON (<code>application/geo+json</code>): a <code>FeatureCollection</code> with a top-level <code>version</code>, or a single <code>Feature</code> with <code>version</code>. Each feature has the OSM id as its <code>id</code>, a <code>Point</code> geometry (<code>[lon, lat]</code>), a <code>bbox</code> for areas, and every other place field in <code>properties</code>. Pass <code>format=json</code> for plain place objects instead: <code>{"version", "places": [...]}</code> or <code>{"version", "place"}</code>, with <code>id</code>, <code>lat</code>, <code>lon</code> and <code>bbox</code> as top-level fields.</p>
 
 <h2>Errors</h2>
 <p>Errors are JSON, <code>{"error": "message"}</code>. <code>400</code> for invalid parameters, <code>404</code> for an unknown id or route, <code>405</code> for non-GET methods, <code>401</code> if the deployment requires a bearer token, <code>503</code> if no dataset is published.</p>
