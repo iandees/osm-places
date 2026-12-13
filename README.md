@@ -126,3 +126,7 @@ Data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyrig
 ## Importance
 
 `importance` (0.01 to 1) is the log-scaled count of Wikipedia articles about a place's `wikidata` item, taken from the official Wikimedia `wb_items_per_site` dump (half that for `brand:wikidata`). `npm run build:importance -- --dump <dump.sql.gz> --out importance.bin` makes the table and `build:places --importance importance.bin` applies it; without the flag places simply have no importance. The name index keeps, for every term in more than 40 tiles, the 40 tiles whose best matching place is most important (a trailer at the end of the posting list, `meta.search.champions`). A search without a location reads those tiles first and breaks ties by importance. A search with a location still ranks by distance.
+
+## License
+
+The code is [MIT licensed](LICENSE). The data it builds and serves comes from OpenStreetMap and is under the ODbL (see above), and the Wikidata sitelink counts behind `importance` come from Wikimedia dumps (CC0).
