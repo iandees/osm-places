@@ -6,11 +6,12 @@ import { mkdtempSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { ChunkedStore } from "../src/shared/chunked";
 import { PlacesStore } from "../src/shared/query";
 import { FsStore } from "../test/fs-store";
 
 const { values: a } = parseArgs({
-  options: { dir: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, limit: { type: "string" }, category: { type: "string" } },
+  options: { dir: { type: "string" }, q: { type: "string" }, lat: { type: "string" }, lon: { type: "string" }, limit: { type: "string" }, category: { type: "string" }, chunk: { type: "boolean" } },
 });
 if (!a.dir || !a.q) {
   console.error('usage: search.ts --dir build/<v> --q "text" [--lat N --lon N] [--limit N] [--category a,b]');
@@ -28,7 +29,7 @@ fs.getRange = (key, offset, length) => {
   byFile[f] = (byFile[f] ?? 0) + 1;
   return origRange(key, offset, length);
 };
-const store = new PlacesStore(fs, "places");
+const store = new PlacesStore(a.chunk ? new ChunkedStore(fs, { chunkSize: Number(process.env.CHUNK ?? 131072) }) : fs, "places"); // --chunk: read as the Worker does
 const t0 = performance.now();
 const { places } = await store.search({
   q: a.q,

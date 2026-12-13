@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { classify } from "../src/builder/categories";
 import { representativePoint } from "../src/builder/normalize";
 import { Compression, PMTilesWriter } from "../src/builder/pmtiles-writer";
+import { ChunkedStore } from "../src/shared/chunked";
 import { haversineMeters, latToTileY, lonToTileX, tilesCoveringCircle } from "../src/shared/geo";
 import { keyToPlaceId, placeIdToKey } from "../src/shared/place";
 import { normalizeText, textMatcher } from "../src/shared/query";
@@ -248,5 +249,43 @@ describe("docs page", () => {
     const script = /<script>([\s\S]*)<\/script>/.exec(html)![1];
     expect(() => new Function(script)).not.toThrow();
     expect(html).toContain("/v1/places/search");
+  });
+});
+
+describe("ChunkedStore", () => {
+  const dir = mkdtempSync(join(tmpdir(), "osm-places-chunked-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const bytes = Uint8Array.from({ length: 1000 }, (_, i) => (i * 7) % 251);
+  writeFileSync(join(dir, "f.bin"), bytes);
+  const read = async (s: ChunkedStore, o: number, l: number) => new Uint8Array(await s.getRange("f.bin", o, l));
+
+  it("returns exactly the requested bytes across chunk boundaries and at the end of the object", async () => {
+    const s = new ChunkedStore(new FsStore(dir), { chunkSize: 64, maxChunksPerRead: 4 });
+    for (const [o, l] of [[0, 1], [10, 20], [60, 10], [63, 2], [64, 64], [100, 200], [990, 10], [995, 50], [0, 1000], [500, 0]]) {
+      expect(await read(s, o, l), `${o}+${l}`).toEqual(bytes.slice(o, o + l));
+    }
+  });
+
+  it("reads each chunk once and shares concurrent reads", async () => {
+    const inner = new FsStore(dir);
+    const s = new ChunkedStore(inner, { chunkSize: 128 });
+    await Promise.all([read(s, 0, 10), read(s, 20, 10), read(s, 100, 20), read(s, 5, 5)]);
+    expect(inner.rangeReads).toBe(1); // all four fall in bytes 0-127: one fetch
+    await read(s, 130, 10); // next chunk
+    await read(s, 0, 5); // already held
+    expect(inner.rangeReads).toBe(2);
+    expect(s.stats.fetches).toBe(2);
+  });
+
+  it("reads long ranges directly and evicts old chunks", async () => {
+    const inner = new FsStore(dir);
+    const s = new ChunkedStore(inner, { chunkSize: 16, maxChunks: 2, maxChunksPerRead: 2 });
+    expect(await read(s, 0, 100)).toEqual(bytes.slice(0, 100));
+    expect(inner.rangeReads).toBe(1);
+    await read(s, 0, 4);
+    await read(s, 16, 4);
+    await read(s, 32, 4); // evicts chunk 0
+    await read(s, 0, 4);
+    expect(inner.rangeReads).toBe(1 + 4);
   });
 });

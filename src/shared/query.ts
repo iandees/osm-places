@@ -141,16 +141,20 @@ export class PlacesStore {
   }
 
   private async loadDataset(version: string): Promise<Dataset> {
-    const metaBuf = await this.store.get(this.key(version, META_FILE));
-    if (!metaBuf) throw new QueryError(`Dataset ${version} is missing ${META_FILE}`, 503);
-    const meta = JSON.parse(new TextDecoder().decode(metaBuf)) as BuildMeta;
-    if (meta.format !== FORMAT) throw new QueryError(`Unsupported dataset format ${meta.format}`, 503);
     const archiveKey = this.key(version, PLACES_FILE);
     const source: Source = {
       getKey: () => archiveKey,
       getBytes: async (offset, length) => ({ data: await this.store.getRange(archiveKey, offset, length) }),
     };
     const archive = new PMTiles(source, new SharedPromiseCache(1024));
+    // Start reading the archive header and root directory while meta.json loads: one round trip instead of two.
+    // (If meta.json turns out to be unusable the header read is simply dropped.)
+    const header = archive.getHeader();
+    header.catch(() => {});
+    const metaBuf = await this.store.get(this.key(version, META_FILE));
+    if (!metaBuf) throw new QueryError(`Dataset ${version} is missing ${META_FILE}`, 503);
+    const meta = JSON.parse(new TextDecoder().decode(metaBuf)) as BuildMeta;
+    if (meta.format !== FORMAT) throw new QueryError(`Unsupported dataset format ${meta.format}`, 503);
     return { version, meta, archive, tiles: new Map() };
   }
 

@@ -12,6 +12,7 @@
  */
 import { docsHtml, openapi } from "./docs";
 import { toFeature, toFeatureCollection } from "../shared/geojson";
+import { ChunkedStore } from "../shared/chunked";
 import { PlacesStore, QueryError, type ObjectStore } from "../shared/query";
 
 export interface Env {
@@ -29,23 +30,55 @@ const CACHE_ORIGIN = "https://osm-places.cache";
 /**
  * R2 reads. Range reads only ever target versioned (immutable) objects, so they are also cached in the
  * colo's Cache API; the cache write is awaited (misses only) so it is never tied to another request's lifetime.
+ * Wrapped in a ChunkedStore, so range reads here are aligned 512 KB chunks.
  */
 class R2Store implements ObjectStore {
   constructor(private readonly bucket: R2Bucket) {}
 
+  /** Diagnostics for the Server-Timing header: cumulative per isolate, diffed per request. */
+  readonly stats = { r2: 0, r2Ms: 0, cacheHits: 0 };
+
   async get(key: string): Promise<ArrayBuffer | null> {
+    // The small per-version index files never change once published, so they can sit in the colo cache too.
+    // (meta.json and current.json do change, and are always read from R2.)
+    const immutable = /\/(names|ids)\.idx$/.test(key);
+    const cacheKey = new Request(`${CACHE_ORIGIN}/${key}`);
+    if (immutable) {
+      const hit = await caches.default.match(cacheKey);
+      if (hit) {
+        this.stats.cacheHits++;
+        return hit.arrayBuffer();
+      }
+    }
+    const t0 = Date.now();
     const obj = await this.bucket.get(key);
-    return obj ? obj.arrayBuffer() : null;
+    const buf = obj ? await obj.arrayBuffer() : null;
+    this.stats.r2++;
+    this.stats.r2Ms += Date.now() - t0;
+    if (immutable && buf) {
+      try {
+        await caches.default.put(cacheKey, new Response(buf.slice(0), { headers: { "cache-control": "public, max-age=604800, immutable" } }));
+      } catch (err) {
+        console.warn("cache put failed", err);
+      }
+    }
+    return buf;
   }
 
   async getRange(key: string, offset: number, length: number): Promise<ArrayBuffer> {
     const cacheKey = new Request(`${CACHE_ORIGIN}/${key}?r=${offset}-${length}`);
     const cache = caches.default;
     const hit = await cache.match(cacheKey);
-    if (hit) return hit.arrayBuffer();
+    if (hit) {
+      this.stats.cacheHits++;
+      return hit.arrayBuffer();
+    }
+    const t0 = Date.now();
     const obj = await this.bucket.get(key, { range: { offset, length } });
     if (!obj) throw new Error(`R2 object not found: ${key}`);
     const data = await obj.arrayBuffer();
+    this.stats.r2++;
+    this.stats.r2Ms += Date.now() - t0;
     try {
       await cache.put(cacheKey, new Response(data.slice(0), { headers: { "cache-control": "public, max-age=604800, immutable" } }));
     } catch (err) {
@@ -57,9 +90,11 @@ class R2Store implements ObjectStore {
 
 // One store per isolate: keeps PMTiles directories, the id index and decoded tiles warm across requests.
 let store: PlacesStore | undefined;
+let r2Store: R2Store | undefined;
 
 function getStore(env: Env): PlacesStore {
-  store ??= new PlacesStore(new R2Store(env.PLACES), env.PREFIX ?? "places");
+  r2Store ??= new R2Store(env.PLACES);
+  store ??= new PlacesStore(new ChunkedStore(r2Store), env.PREFIX ?? "places");
   return store;
 }
 
@@ -175,6 +210,8 @@ export default {
     }
 
     let res: Response;
+    const before = { ...(r2Store?.stats ?? { r2: 0, r2Ms: 0, cacheHits: 0 }) };
+    const t0 = Date.now();
     try {
       res = await route(req, env);
     } catch (err) {
@@ -185,6 +222,14 @@ export default {
       }
     }
     for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
+    // Counts are per isolate and so include concurrent requests; good enough to see where time goes.
+    const st = r2Store?.stats;
+    if (st) {
+      res.headers.set(
+        "server-timing",
+        `app;dur=${Date.now() - t0}, r2;dur=${st.r2Ms - before.r2Ms};desc="${st.r2 - before.r2} reads", edgecache;desc="${st.cacheHits - before.cacheHits} hits"`,
+      );
+    }
     return res;
   },
 } satisfies ExportedHandler<Env>;

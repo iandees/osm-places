@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ChunkedStore } from "../src/shared/chunked";
 import { PlacesStore, QueryError } from "../src/shared/query";
 import { FsStore } from "./fs-store";
 
@@ -185,6 +186,21 @@ describe("built dataset", () => {
       await expect(store.search({ q: "tartine", lat: 10 })).rejects.toThrow(/together/);
       await expect(store.search({ q: "tartine", lat: 91, lon: 0 })).rejects.toThrow(/lat/);
       await expect(store.search({ q: "tartine", limit: 0 })).rejects.toThrow(/limit/);
+    });
+  });
+  describe("chunked reads", () => {
+    // Tiny chunks force reads that span chunks and the direct-read path for long ranges.
+    it.each([64, 512, 128 * 1024])("gives the same answers with %i-byte chunks", async (chunkSize) => {
+      const inner = new FsStore(root);
+      const chunked = new PlacesStore(new ChunkedStore(inner, { chunkSize, maxChunks: 8 }), "places");
+      const near = { ...SF, radius: 2000, limit: 100 };
+      expect(await chunked.nearby(near)).toEqual(await store.nearby(near));
+      for (const q of ["bakery", "tartine bak", "coffee"]) {
+        expect(await chunked.search({ q })).toEqual(await store.search({ q }));
+        expect(await chunked.search({ q, ...SF })).toEqual(await store.search({ q, ...SF }));
+      }
+      const some = (await store.nearby(near)).places[0];
+      expect(await chunked.get(some.id)).toEqual(await store.get(some.id));
     });
   });
 });
