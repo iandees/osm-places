@@ -43,7 +43,7 @@ run-now)
   TAGS="ResourceType=instance,Tags=[{Key=Project,Value=osm-places},{Key=Name,Value=osm-places-update}"
   [ "${2:-}" = "--force" ] && TAGS="$TAGS,{Key=Force,Value=1}"
   "${AWS[@]}" ec2 run-instances --launch-template "LaunchTemplateId=$(out LaunchTemplateId),Version=\$Latest" \
-    --min-count 1 --max-count 1 --tag-specifications "$TAGS]" --query 'Instances[0].InstanceId' --output text
+    --count 1 --tag-specifications "$TAGS]" --query 'Instances[0].InstanceId' --output text
   ;;
 status)
   "${AWS[@]}" scheduler get-schedule --name osm-places-weekly-update --query '[State,ScheduleExpression]' --output text
