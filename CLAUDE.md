@@ -1,6 +1,6 @@
 # osm-places
 
-OSM planet → place/POI objects in a PMTiles archive + id index on Cloudflare R2, served by a Worker. Read `HANDOFF.md` for history, decisions and the remaining work. Read `README.md` for the design and API.
+OSM planet → place/POI objects in a PMTiles archive + id index on Cloudflare R2, served by a Worker. Read `README.md` for the design and API.
 
 ## Commands
 
