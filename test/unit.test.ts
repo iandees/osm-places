@@ -239,3 +239,14 @@ describe("name index format", () => {
     expect(tileIdRangesCoveringCircle(0, 0, 1e9, 15)).toEqual([worldTileRange(15)]);
   });
 });
+
+describe("docs page", () => {
+  it("includes a playground whose script parses", async () => {
+    const { docsHtml } = await import("../src/worker/docs");
+    const html = docsHtml("https://example.test");
+    expect(html).toContain('id="pg-send"');
+    const script = /<script>([\s\S]*)<\/script>/.exec(html)![1];
+    expect(() => new Function(script)).not.toThrow();
+    expect(html).toContain("/v1/places/search");
+  });
+});
