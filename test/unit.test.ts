@@ -8,7 +8,7 @@ import { classify } from "../src/builder/categories";
 import { representativePoint } from "../src/builder/normalize";
 import { Compression, PMTilesWriter } from "../src/builder/pmtiles-writer";
 import { MAX_SHAPE_VERTICES, MIN_SHAPE_SPAN_M, simplifyRing, simplifyShape, spanMeters } from "../src/builder/shapes";
-import { AREA_MAX_CELLS, areaZoom, cellCount, pointInShape } from "../src/shared/areas";
+import { AREA_MAX_CELLS, areaZoom, bboxDistanceM, cellCount, distanceToShapeM, pointInShape } from "../src/shared/areas";
 import { toFeature } from "../src/shared/geojson";
 import type { Place } from "../src/shared/place";
 import { ChunkedStore } from "../src/shared/chunked";
@@ -441,6 +441,28 @@ describe("areas", () => {
     const multi = { type: "MultiPolygon" as const, coordinates: [square.coordinates, [[[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]]] };
     expect(pointInShape(25, 5, multi)).toBe(true);
     expect(pointInShape(15, 5, multi)).toBe(false);
+  });
+
+  it("measures the distance from a point to the nearest edge of an outline", () => {
+    // Near the equator a degree is about 111.2 km both ways.
+    const deg = 111_195;
+    const near = (got: number, want: number) => expect(Math.abs(got - want) / want).toBeLessThan(0.01);
+    expect(distanceToShapeM(1, 1, square)).toBe(0); // inside
+    near(distanceToShapeM(12, 5, square), 2 * deg); // 2 degrees east of the east edge
+    near(distanceToShapeM(5, -3, square), 3 * deg);
+    near(distanceToShapeM(5, 5, square), 1 * deg); // in the hole: to the hole's edge
+    near(distanceToShapeM(12, 12, square), Math.hypot(2 * Math.cos((12 * Math.PI) / 180), 2) * deg); // off a corner
+    const multi = { type: "MultiPolygon" as const, coordinates: [square.coordinates, [[[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]]]] };
+    near(distanceToShapeM(17, 5, multi), 3 * deg); // nearer part wins (the one at x=20)
+    // East-west distances shrink with latitude.
+    const north = { type: "Polygon" as const, coordinates: [[[0, 60], [1, 60], [1, 61], [0, 61], [0, 60]]] };
+    near(distanceToShapeM(2, 60.5, north), deg * Math.cos((60.5 * Math.PI) / 180));
+  });
+
+  it("bounds the distance to a bbox from below", () => {
+    expect(bboxDistanceM([0, 0, 10, 10], 5, 5)).toBe(0);
+    expect(Math.abs(bboxDistanceM([0, 0, 10, 10], 11, 5) - 111_195 * Math.cos((5 * Math.PI) / 180)) / 111_195).toBeLessThan(0.001);
+    expect(bboxDistanceM([0, 0, 10, 10], 12, 5)).toBeLessThanOrEqual(distanceToShapeM(12, 5, square));
   });
 
   it("stores an area at the finest zoom where its bbox covers few tiles", () => {

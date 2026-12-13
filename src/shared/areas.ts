@@ -70,3 +70,39 @@ export function pointInShape(lon: number, lat: number, shape: Shape): boolean {
 export function placeContains(place: Place, lon: number, lat: number): boolean {
   return !!place.shape && !!place.bbox && inBBox(place.bbox, lon, lat) && pointInShape(lon, lat, place.shape);
 }
+
+const M_PER_DEG = 111_195; // meters per degree of latitude on the mean-radius sphere
+
+/** Meters from a point to the bbox (0 inside). A cheap lower bound on the distance to anything inside it. */
+export function bboxDistanceM(bbox: BBox, lon: number, lat: number): number {
+  const dLat = Math.max(bbox[1] - lat, 0, lat - bbox[3]);
+  const dLon = Math.max(bbox[0] - lon, 0, lon - bbox[2]);
+  return Math.hypot(dLat * M_PER_DEG, dLon * M_PER_DEG * Math.cos((lat * Math.PI) / 180));
+}
+
+function ringDistanceM(ring: number[][], lon: number, lat: number, kx: number): number {
+  let best = Infinity;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    // Segment j -> i in meters, relative to the query point.
+    const ax = (ring[j][0] - lon) * kx, ay = (ring[j][1] - lat) * M_PER_DEG;
+    const bx = (ring[i][0] - lon) * kx, by = (ring[i][1] - lat) * M_PER_DEG;
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2));
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return best;
+}
+
+/**
+ * Meters from a point to the nearest edge of the outline, or 0 when the point is inside it (holes count as
+ * outside). Uses a local flat projection, which is accurate to well under a percent at the distances that matter.
+ */
+export function distanceToShapeM(lon: number, lat: number, shape: Shape): number {
+  if (pointInShape(lon, lat, shape)) return 0;
+  const kx = M_PER_DEG * Math.cos((lat * Math.PI) / 180);
+  const polys = shape.type === "Polygon" ? [shape.coordinates] : shape.coordinates;
+  let best = Infinity;
+  for (const poly of polys) for (const ring of poly) best = Math.min(best, ringDistanceM(ring, lon, lat, kx));
+  return best;
+}

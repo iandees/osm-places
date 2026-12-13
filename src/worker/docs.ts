@@ -85,7 +85,7 @@ export const openapi = {
     "/v1/places/nearby": {
       get: {
         summary: "Places near a point",
-        description: "Sorted by text-match quality (when `q` is given), then distance. Campus-class areas (airports, universities, parks...) whose outline contains the point are included with `distance_m` 0, even when their representative point is outside the radius.",
+        description: "Sorted by text-match quality (when `q` is given), then distance. Campus-class areas (airports, universities, hospitals, malls, stadiums, theme parks, golf courses, nature reserves; at least 300 m across) whose outline is within `radius` are included, even when their representative point is farther away. Their `distance_m` is the distance to the nearest edge of the outline, and 0 when the point is inside.",
         parameters: [
           { name: "lat", in: "query", required: true, schema: { type: "number", minimum: -90, maximum: 90 } },
           { name: "lon", in: "query", required: true, schema: { type: "number", minimum: -180, maximum: 180 } },
@@ -288,7 +288,7 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <h2>Endpoints</h2>
 
 <h3><span class="get">GET</span> /v1/places/nearby</h3>
-<p>Places within a radius of a point, sorted by text-match quality (when <code>q</code> is given), then by distance. Campus-class areas whose outline contains the point (the airport you are standing in) are included at <code>distance_m</code> 0, even if their center is outside the radius; they honor <code>q</code> and <code>category</code> like any other result.</p>
+<p>Places within a radius of a point, sorted by text-match quality (when <code>q</code> is given), then by distance. Campus-class areas whose outline is within the radius (the airport you are standing in or beside) are included even if their center is farther away. Their <code>distance_m</code> is the distance to the nearest edge of the outline, <code>0</code> inside it, and they honor <code>q</code> and <code>category</code> like any other result.</p>
 <table>
 <tr><th>Parameter</th><th>Description</th></tr>
 <tr><td><code>lat</code>, <code>lon</code></td><td><b>Required.</b> WGS84 degrees.</td></tr>
@@ -381,7 +381,7 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <tr><td><code>center</code></td><td><code>[lon, lat]</code>: the representative point. Only when <code>geometry</code> is an outline, since the geometry then no longer says where the place &ldquo;is&rdquo;.</td></tr>
 <tr><td><code>within</code></td><td>The campus areas this place lies inside, smallest first: <code>[{"id", "name", "category"}]</code>. A cafe on a campus lists the university, then the nature reserve around it. Absent when there are none. Fetch the parent with <code>/places/{id}</code>.</td></tr>
 <tr><td colspan="2"><b>Query-specific</b></td></tr>
-<tr><td><code>distance_m</code></td><td>Only in <code>/nearby</code>: meters from the query point, rounded. <code>0</code> means the point is inside the area.</td></tr>
+<tr><td><code>distance_m</code></td><td>Only in <code>/nearby</code>: meters from the query point, rounded. For campus areas it is the distance to the nearest edge of the outline, and <code>0</code> means the point is inside.</td></tr>
 </table>
 <p><b>Outlines.</b> Airports, universities and colleges, hospitals, malls, stadiums, theme parks, golf courses and nature reserves that are at least 300 m across come with their outline as the feature's geometry, simplified to a few meters and capped at 400 vertices. Smaller or other areas have a point and a <code>bbox</code> only.</p>
 

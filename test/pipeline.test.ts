@@ -348,6 +348,27 @@ ${small.way}
 
   const byName = async (q: string) => (await campus.search({ q, lat: 40, lon: -100 })).places[0];
 
+  it("nearby finds campus areas whose outline is within the radius, by distance to the nearest edge", async () => {
+    // 0.002 degrees of longitude (about 171 m at lat 40) west of the university's west edge; inside the big reserve.
+    const at = { lat: 40.003, lon: -100.002 };
+    const wide = await campus.nearby({ ...at, radius: 300 });
+    const uni = wide.places.find((p) => p.name === "Campus University");
+    expect(uni).toBeDefined();
+    expect(uni!.distance_m).toBeGreaterThan(160);
+    expect(uni!.distance_m).toBeLessThan(182);
+    expect(wide.places.find((p) => p.name === "Big Reserve")!.distance_m).toBe(0);
+    // Nearest first, with the usual result shape.
+    const ds = wide.places.map((p) => p.distance_m);
+    expect(ds).toEqual([...ds].sort((a, b) => a - b));
+    expect(toFeature(uni!).geometry.type).toBe("Polygon");
+    // Out of reach at a smaller radius.
+    const narrow = await campus.nearby({ ...at, radius: 100 });
+    expect(narrow.places.find((p) => p.name === "Campus University")).toBeUndefined();
+    expect(narrow.places.find((p) => p.name === "Big Reserve")).toBeDefined();
+    // containing is unchanged: it only returns areas holding the point.
+    expect((await campus.containing(at.lat, at.lon)).places.map((p) => p.name)).toEqual(["Big Reserve"]);
+  });
+
   it("nearby includes the campus areas around the point at distance 0, honoring filters", async () => {
     // Near the university's corner: inside it and the reserve, far from both of their center points.
     const at = { lat: 40.0055, lon: -99.9925, radius: 30 };

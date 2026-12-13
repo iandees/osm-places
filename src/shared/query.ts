@@ -1,5 +1,5 @@
 import { PMTiles, SharedPromiseCache, tileIdToZxy, type Source } from "pmtiles";
-import { AREA_ZOOMS, bboxSize, placeContains } from "./areas";
+import { AREA_ZOOMS, bboxDistanceM, bboxSize, distanceToShapeM } from "./areas";
 import { haversineMeters, latToTileY, lonToTileX, tileCenter, tileIdRangesCoveringCircle, tilesCoveringCircle, worldTileRange } from "./geo";
 import { NameIndex, intersectSorted, unionSorted, type TermEntry } from "./names";
 import { queryTerms } from "./names-format";
@@ -218,31 +218,36 @@ export class PlacesStore {
     checkInputs(query.q, query.categories);
     const ds = await this.dataset();
     const tiles = tilesCoveringCircle(lat, lon, radius, ds.meta.zoom);
-    // Campus-class areas around the point (an airport you are standing in) belong in the list even when
-    // their representative point is far away. Read alongside the tiles; a failure here never fails the call.
-    const inside = ds.meta.areas ? this.containing(lat, lon).then((r) => r.places, () => [] as Place[]) : Promise.resolve([] as Place[]);
-    const [batches, containing] = await Promise.all([
+    // Campus-class areas whose outline is within the radius (an airport you are standing in or beside) belong in
+    // the list even when their representative point is far away. Read alongside the tiles; a failure here never
+    // fails the call.
+    const nearAreas = ds.meta.areas
+      ? this.areasNear(lat, lon, radius).then((r) => r.areas, () => [] as Array<{ place: Place; distance_m: number }>)
+      : Promise.resolve([] as Array<{ place: Place; distance_m: number }>);
+    const [batches, areas] = await Promise.all([
       Promise.all(tiles.map(([z, x, y]) => this.tile(ds, z, x, y, zxyKey(z, x, y)))),
-      inside,
+      nearAreas,
     ]);
 
     const matcher = query.q ? textMatcher(query.q) : null;
     const cats = query.categories?.length ? new Set(query.categories) : null;
     const hits: Array<{ place: PlaceWithDistance; score: number }> = [];
     const seen = new Set<string>();
-    // Containing areas first, at distance 0: being inside one beats any point nearby.
-    for (const batch of [containing, ...batches]) {
-      const isContaining = batch === containing;
-      for (const place of batch) {
-        if (seen.has(place.id)) continue;
-        if (cats && !cats.has(place.category) && !cats.has(place.group)) continue;
-        const d = isContaining ? 0 : haversineMeters(lat, lon, place.lat, place.lon);
-        if (d > radius) continue;
-        seen.add(place.id);
-        const score = matcher ? matcher(place) : 0;
-        if (matcher && score === 0) continue;
-        hits.push({ place: { ...place, distance_m: Math.round(d) }, score });
-      }
+    // Campus areas first, at their distance to the outline's nearest edge (0 inside); the same area met again in
+    // a tile is skipped, since its representative point says little about how near you are.
+    const candidates: Array<{ place: Place; d: number | null }> = [
+      ...areas.map((a) => ({ place: a.place, d: a.distance_m })),
+      ...batches.flat().map((place) => ({ place, d: null })),
+    ];
+    for (const { place, d: edge } of candidates) {
+      if (seen.has(place.id)) continue;
+      if (cats && !cats.has(place.category) && !cats.has(place.group)) continue;
+      const d = edge ?? haversineMeters(lat, lon, place.lat, place.lon);
+      if (d > radius) continue;
+      seen.add(place.id);
+      const score = matcher ? matcher(place) : 0;
+      if (matcher && score === 0) continue;
+      hits.push({ place: { ...place, distance_m: Math.round(d) }, score });
     }
     hits.sort((a, b) => b.score - a.score || a.place.distance_m - b.place.distance_m);
     return { version: ds.version, places: hits.slice(0, limit).map((h) => h.place) };
@@ -355,14 +360,13 @@ export class PlacesStore {
   }
 
   /**
-   * Campus-class areas (airports, universities, hospitals, ...) that contain the point, smallest first. One tile is
-   * read per zoom of areas.pmtiles. Empty when the dataset has no areas.
+   * Campus-class areas whose outline is within `radius` meters of the point (0 = containing it), nearest first,
+   * with the distance to the outline's nearest edge. One small read per zoom of areas.pmtiles for each tile the
+   * circle touches (an area is stored in every tile its bbox covers, so a tile hit is enough to find it).
    */
-  async containing(lat: number, lon: number): Promise<{ version: string; places: Place[] }> {
-    if (!Number.isFinite(lat) || lat < -90 || lat > 90) throw new QueryError("lat must be between -90 and 90");
-    if (!Number.isFinite(lon) || lon < -180 || lon > 180) throw new QueryError("lon must be between -180 and 180");
+  private async areasNear(lat: number, lon: number, radius: number): Promise<{ version: string; areas: Array<{ place: Place; distance_m: number }> }> {
     const ds = await this.dataset();
-    if (!ds.meta.areas) return { version: ds.version, places: [] };
+    if (!ds.meta.areas) return { version: ds.version, areas: [] };
     if (!ds.areas) {
       const key = this.key(ds.version, AREAS_FILE);
       const source: Source = { getKey: () => key, getBytes: async (o, l) => ({ data: await this.store.getRange(key, o, l) }) };
@@ -370,24 +374,38 @@ export class PlacesStore {
     }
     const { archive, tiles } = ds.areas;
     const zooms = ds.meta.areas.zooms ?? [...AREA_ZOOMS];
-    const perZoom = await Promise.all(
-      zooms.map((z) => {
-        const x = lonToTileX(lon, z);
-        const y = latToTileY(lat, z);
+    const reads = zooms.flatMap((zoom) =>
+      tilesCoveringCircle(lat, lon, radius, zoom).map(([z, x, y]) => {
         const id = zxyKey(z, x, y);
         let p = tiles.get(id);
         if (!p) {
           p = archive.getZxy(z, x, y).then((res) => (res ? (JSON.parse(new TextDecoder().decode(res.data)) as Place[]) : []));
           tiles.set(id, p);
           p.catch(() => tiles.delete(id));
-          while (tiles.size > 64) tiles.delete(tiles.keys().next().value!);
+          while (tiles.size > 128) tiles.delete(tiles.keys().next().value!);
         }
         return p;
       }),
     );
-    const found = perZoom.flat().filter((p) => placeContains(p, lon, lat));
-    found.sort((a, b) => bboxSize(a.bbox!) - bboxSize(b.bbox!) || (a.id < b.id ? -1 : 1));
-    return { version: ds.version, places: found };
+    const seen = new Set<string>();
+    const found: Array<{ place: Place; distance_m: number }> = [];
+    for (const place of (await Promise.all(reads)).flat()) {
+      if (seen.has(place.id) || !place.shape || !place.bbox) continue;
+      seen.add(place.id);
+      if (bboxDistanceM(place.bbox, lon, lat) > radius) continue;
+      const d = distanceToShapeM(lon, lat, place.shape);
+      if (d <= radius) found.push({ place, distance_m: Math.round(d) });
+    }
+    found.sort((a, b) => a.distance_m - b.distance_m || bboxSize(a.place.bbox!) - bboxSize(b.place.bbox!) || (a.place.id < b.place.id ? -1 : 1));
+    return { version: ds.version, areas: found };
+  }
+
+  /** Campus-class areas whose outline contains the point, smallest first. Empty when the dataset has no areas. */
+  async containing(lat: number, lon: number): Promise<{ version: string; places: Place[] }> {
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) throw new QueryError("lat must be between -90 and 90");
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) throw new QueryError("lon must be between -180 and 180");
+    const { version, areas } = await this.areasNear(lat, lon, 0);
+    return { version, places: areas.map((a) => a.place) };
   }
 
   async get(placeId: string): Promise<{ version: string; place: Place | null }> {
