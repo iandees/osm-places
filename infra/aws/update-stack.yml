@@ -84,6 +84,9 @@ Resources:
     Type: AWS::EC2::LaunchTemplate
     Properties:
       LaunchTemplateName: osm-places-update
+      TagSpecifications:
+        - ResourceType: launch-template
+          Tags: [{ Key: Project, Value: osm-places }]
       LaunchTemplateData:
         ImageId: resolve:ssm:/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
         InstanceType: !Ref InstanceType
