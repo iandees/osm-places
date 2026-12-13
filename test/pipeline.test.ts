@@ -348,6 +348,17 @@ ${small.way}
 
   const byName = async (q: string) => (await campus.search({ q, lat: 40, lon: -100 })).places[0];
 
+  it("nearby includes the campus areas around the point at distance 0, honoring filters", async () => {
+    // Near the university's corner: inside it and the reserve, far from both of their center points.
+    const at = { lat: 40.0055, lon: -99.9925, radius: 30 };
+    const r = await campus.nearby(at);
+    expect(r.places.map((p) => [p.name, p.distance_m])).toEqual(expect.arrayContaining([["Campus University", 0], ["Big Reserve", 0]]));
+    expect(new Set(r.places.map((p) => p.id)).size).toBe(r.places.length);
+    expect((await campus.nearby({ ...at, categories: ["cafe"] })).places).toEqual([]);
+    expect((await campus.nearby({ ...at, q: "university" })).places.map((p) => p.name)).toEqual(["Campus University"]);
+    expect((await noAreas.nearby(at)).places).toEqual([]);
+  });
+
   it("records the areas archive in meta", async () => {
     expect((await campus.meta()).areas).toMatchObject({ areas: 2, zooms: [12, 10, 8, 6] });
   });

@@ -218,18 +218,27 @@ export class PlacesStore {
     checkInputs(query.q, query.categories);
     const ds = await this.dataset();
     const tiles = tilesCoveringCircle(lat, lon, radius, ds.meta.zoom);
-    const batches = await Promise.all(
-      tiles.map(([z, x, y]) => this.tile(ds, z, x, y, zxyKey(z, x, y))),
-    );
+    // Campus-class areas around the point (an airport you are standing in) belong in the list even when
+    // their representative point is far away. Read alongside the tiles; a failure here never fails the call.
+    const inside = ds.meta.areas ? this.containing(lat, lon).then((r) => r.places, () => [] as Place[]) : Promise.resolve([] as Place[]);
+    const [batches, containing] = await Promise.all([
+      Promise.all(tiles.map(([z, x, y]) => this.tile(ds, z, x, y, zxyKey(z, x, y)))),
+      inside,
+    ]);
 
     const matcher = query.q ? textMatcher(query.q) : null;
     const cats = query.categories?.length ? new Set(query.categories) : null;
     const hits: Array<{ place: PlaceWithDistance; score: number }> = [];
-    for (const batch of batches) {
+    const seen = new Set<string>();
+    // Containing areas first, at distance 0: being inside one beats any point nearby.
+    for (const batch of [containing, ...batches]) {
+      const isContaining = batch === containing;
       for (const place of batch) {
+        if (seen.has(place.id)) continue;
         if (cats && !cats.has(place.category) && !cats.has(place.group)) continue;
-        const d = haversineMeters(lat, lon, place.lat, place.lon);
+        const d = isContaining ? 0 : haversineMeters(lat, lon, place.lat, place.lon);
         if (d > radius) continue;
+        seen.add(place.id);
         const score = matcher ? matcher(place) : 0;
         if (matcher && score === 0) continue;
         hits.push({ place: { ...place, distance_m: Math.round(d) }, score });

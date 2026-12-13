@@ -74,7 +74,7 @@ export const openapi = {
     "/v1/places/nearby": {
       get: {
         summary: "Places near a point",
-        description: "Sorted by text-match quality (when `q` is given), then distance.",
+        description: "Sorted by text-match quality (when `q` is given), then distance. Campus-class areas (airports, universities, parks...) whose outline contains the point are included with `distance_m` 0, even when their representative point is outside the radius.",
         parameters: [
           { name: "lat", in: "query", required: true, schema: { type: "number", minimum: -90, maximum: 90 } },
           { name: "lon", in: "query", required: true, schema: { type: "number", minimum: -180, maximum: 180 } },
@@ -271,7 +271,7 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 <h2>Endpoints</h2>
 
 <h3><span class="get">GET</span> /v1/places/nearby</h3>
-<p>Places within a radius of a point, sorted by text-match quality (when <code>q</code> is given), then by distance.</p>
+<p>Places within a radius of a point, sorted by text-match quality (when <code>q</code> is given), then by distance. Campus-class areas whose outline contains the point (the airport you are standing in) are included at <code>distance_m</code> 0, even if their center is outside the radius; they honor <code>q</code> and <code>category</code> like any other result.</p>
 <table>
 <tr><th>Parameter</th><th>Description</th></tr>
 <tr><td><code>lat</code>, <code>lon</code></td><td><b>Required.</b> WGS84 degrees.</td></tr>
