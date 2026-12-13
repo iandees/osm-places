@@ -55,6 +55,10 @@ aws s3 cp s3://osm-pds/planet-latest.osm.pbf $DATA/planet.osm.pbf --no-sign-requ
 TS=$(osmium fileinfo -g header.option.osmosis_replication_timestamp $DATA/planet.osm.pbf)
 VERSION="planet-$(date -u -d "$TS" +%Y-%m-%d)"
 LIVE=$(curl -fsS "$API_URL/v1/meta" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("source_timestamp",""))' || true)
+# Versions are immutable (the Worker caches their bytes for days): a rebuild of the planet that is already live
+# (a forced run, or new code on the same data) gets a time suffix instead of overwriting it.
+LIVE_VERSION=$(curl -fsS "$API_URL/v1/meta" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))' || true)
+if [ "$LIVE_VERSION" = "$VERSION" ] || [[ "$LIVE_VERSION" == "$VERSION-"* ]]; then VERSION="$VERSION-$(date -u +%H%M)"; fi
 echo "planet timestamp $TS; live dataset source_timestamp ${LIVE:-unknown}; version $VERSION; force=$FORCE"
 if [ "$LIVE" = "$TS" ] && [ "$FORCE" != "1" ]; then
   STATUS="skipped: planet unchanged ($TS)"

@@ -8,6 +8,7 @@
  *   # Local R2 used by `wrangler dev` (small extracts only):
  *   npx tsx src/builder/upload.ts --dir build/<version> --bucket osm-places --target local
  *
+ * Refuses to upload into a version that already exists in the bucket (unless --only or --overwrite).
  * --prune-keep N  (r2 only) delete all but the newest N versions after activating.
  *
  * Data files go first; current.json is written last so the Worker never sees a half-uploaded version.
@@ -34,6 +35,7 @@ const { values: args } = parseArgs({
     target: { type: "string", default: "r2" },
     "no-activate": { type: "boolean", default: false },
     only: { type: "string" },
+    overwrite: { type: "boolean", default: false },
     "prune-keep": { type: "string" },
   },
 });
@@ -71,6 +73,15 @@ async function uploadR2() {
     endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
     credentials: { accessKeyId, secretAccessKey },
   });
+
+  // Versions are immutable: the Worker caches byte ranges of them for days. Never write into one that exists
+  // (--only adds files to a version on purpose, and meta.json is rewritten last, so that is allowed).
+  if (!args.only && !args.overwrite) {
+    const exists = await s3
+      .send(new HeadObjectCommand({ Bucket: bucket, Key: `${prefix}/${version}/${META_FILE}` }))
+      .then(() => true, (err) => (err?.$metadata?.httpStatusCode === 404 || err?.name === "NotFound" ? false : Promise.reject(err)));
+    if (exists) throw new Error(`${prefix}/${version}/ already exists in ${bucket}; build under a new --version (or pass --overwrite)`);
+  }
 
   for (const f of files) {
     const key = `${prefix}/${version}/${f}`;
