@@ -8,6 +8,8 @@ import {
   SEARCH_MAX_LIMIT,
 } from "../shared/query";
 
+const REPO_URL = "https://github.com/iandees/osm-places";
+
 const GROUPS = [
   "attraction", "civic", "community", "culture", "education", "finance", "food_drink", "health", "landmark",
   "lodging", "nature", "nightlife", "other", "outdoors", "place", "religion", "services", "shopping",
@@ -78,8 +80,11 @@ export const openapi = {
     title: "osm-places API",
     version: "1",
     description:
-      "Places and points of interest from OpenStreetMap, served from a PMTiles archive on Cloudflare R2. Data © OpenStreetMap contributors, ODbL 1.0.",
+      "Places and points of interest from OpenStreetMap, served from a PMTiles archive on Cloudflare R2. Data © OpenStreetMap contributors, ODbL 1.0. Source code and issue tracker: " + REPO_URL,
+    contact: { name: "osm-places on GitHub", url: REPO_URL + "/issues" },
+    license: { name: "MIT (code)", url: REPO_URL + "/blob/main/LICENSE" },
   },
+  externalDocs: { description: "Source code, issues and pull requests", url: REPO_URL },
   servers: [{ url: "/" }],
   paths: {
     "/v1/places/nearby": {
@@ -228,7 +233,7 @@ export function docsHtml(origin: string): string {
 body{font:16px/1.55 system-ui,sans-serif;color:var(--fg);background:var(--bg);margin:0}
 main{max-width:50rem;margin:0 auto;padding:2rem 1.25rem 4rem}
 h1{margin:0 0 .25rem}h2{margin:2.5rem 0 .5rem;padding-top:1rem;border-top:1px solid var(--line)}h3{margin:1.5rem 0 .25rem}
-a{color:var(--acc)}p.lead{color:var(--mut);margin-top:0}
+a{color:var(--acc)}p.lead{color:var(--mut);margin-top:0}p.repo{margin:.25rem 0 0;font-size:15px}
 code,pre{font:13px/1.45 ui-monospace,Menlo,monospace;background:var(--code);border-radius:4px}
 code{padding:.1em .35em}pre{padding:.8rem 1rem;overflow:auto}pre code{padding:0;background:none}
 table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;vertical-align:top;padding:.4rem .6rem;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:600}
@@ -255,7 +260,8 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 
 </style></head><body><main>
 <h1>osm-places API</h1>
-<p class="lead">Places and points of interest from OpenStreetMap for the whole planet. Read-only JSON over HTTPS. Base URL: <code>${esc(base)}</code></p>
+<p class="lead">Places and points of interest from OpenStreetMap for the whole planet. Read-only GeoJSON over HTTPS. Base URL: <code>${esc(base)}</code></p>
+<p class="repo"><a href="${REPO_URL}">Source code on GitHub</a> &middot; <a href="${REPO_URL}/issues">Report a bug or request a feature</a> &middot; <a href="${REPO_URL}/pulls">Pull requests welcome</a></p>
 
 <h2 id="try">Try it</h2>
 <div class="pg">
@@ -424,6 +430,9 @@ table{border-collapse:collapse;width:100%;margin:.5rem 0}th,td{text-align:left;v
 
 <h2>Caching and CORS</h2>
 <p>Responses are cacheable for 5 minutes (<code>/meta</code>: 1 minute). CORS is enabled only for origins configured on the deployment.</p>
+
+<h2 id="source">Source code and feedback</h2>
+<p>This API is open source: <a href="${REPO_URL}">github.com/iandees/osm-places</a>. Read the code, <a href="${REPO_URL}/issues">file an issue</a> for a bug, a wrong or missing place, or a feature you need, or send a pull request. The code is MIT licensed.</p>
 
 <h2>License</h2>
 <p>Data &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL 1.0</a>. Attribute OpenStreetMap wherever you display this data.</p>
