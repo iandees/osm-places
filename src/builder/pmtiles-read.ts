@@ -8,6 +8,8 @@ export interface TileList {
   lengths: Uint32Array;
   /** Reads and gunzips one tile. */
   read(i: number): Buffer;
+  /** The stored (gzip'd) bytes of one tile. */
+  readRaw(i: number): Buffer;
   close(): void;
 }
 
@@ -73,6 +75,7 @@ export function openTiles(path: string): TileList {
     offsets: Float64Array.from(offsets),
     lengths: Uint32Array.from(lengths),
     read: (i) => gunzipSync(pread(offsets[i], lengths[i])),
+    readRaw: (i) => pread(offsets[i], lengths[i]),
     close: () => closeSync(fd),
   };
 }

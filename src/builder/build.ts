@@ -11,7 +11,7 @@
  *   5. id index            sorted (place id -> tile) records for lookup by id
  */
 import { spawn, execFileSync } from "node:child_process";
-import { createReadStream, appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, openSync, writeSync, closeSync } from "node:fs";
+import { createReadStream, appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve, basename } from "node:path";
 import { createInterface } from "node:readline";
 import { gzipSync } from "node:zlib";
@@ -24,16 +24,13 @@ import { AREAS_FILE } from "../shared/layout";
 import {
   ATTRIBUTION,
   FORMAT,
-  IDS_FILE,
-  IDS_INDEX_FILE,
-  ID_BLOCK_RECORDS,
-  ID_RECORD_BYTES,
   META_FILE,
   PLACES_FILE,
   type BuildMeta,
 } from "../shared/layout";
 import { placeIdToKey, type Place } from "../shared/place";
 import { osmiumFilterExpressions } from "./categories";
+import { IdIndexWriter } from "./ids";
 import { loadImportance, type ImportanceLookup } from "./importance";
 import { normalizeFeature, type OsmiumFeature } from "./normalize";
 import { Compression, PMTilesWriter } from "./pmtiles-writer";
@@ -298,29 +295,10 @@ async function tileStage(bounds: Bounds): Promise<Omit<BuildMeta, "format" | "ve
   const keys = idKeys.data;
   perm.sort((a, b) => keys[a] - keys[b]);
 
-  const blocks = Math.ceil(places / ID_BLOCK_RECORDS);
-  const firstKeys = new Float64Array(blocks);
-  const fd = openSync(join(outDir, IDS_FILE), "w");
-  const chunk = Buffer.alloc(ID_BLOCK_RECORDS * ID_RECORD_BYTES);
-  let duplicates = 0;
-  try {
-    for (let b = 0; b < blocks; b++) {
-      const start = b * ID_BLOCK_RECORDS;
-      const end = Math.min(places, start + ID_BLOCK_RECORDS);
-      firstKeys[b] = keys[perm[start]];
-      for (let i = start; i < end; i++) {
-        if (i > 0 && keys[perm[i]] === keys[perm[i - 1]]) duplicates++;
-        const o = (i - start) * ID_RECORD_BYTES;
-        chunk.writeDoubleLE(keys[perm[i]], o);
-        chunk.writeUInt32LE(idTiles.data[perm[i]], o + 8);
-      }
-      writeSync(fd, chunk, 0, (end - start) * ID_RECORD_BYTES);
-    }
-  } finally {
-    closeSync(fd);
-  }
-  if (duplicates) log(`warning: ${duplicates} duplicate place ids`);
-  writeFileSync(join(outDir, IDS_INDEX_FILE), Buffer.from(firstKeys.buffer));
+  const ids = new IdIndexWriter(outDir);
+  for (let i = 0; i < places; i++) ids.add(keys[perm[i]], idTiles.data[perm[i]]);
+  const blocks = ids.finish();
+  if (ids.duplicates) log(`warning: ${ids.duplicates} duplicate place ids`);
 
   return { zoom, places, tiles: writer.tileCount, id_blocks: blocks, bounds };
 }

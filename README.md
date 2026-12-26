@@ -93,6 +93,24 @@ npm run upload -- --dir build/<version> --prune-keep 2
 
 `scripts/refresh.sh` does download → build → upload → prune and is meant for a weekly cron job on a build machine.
 
+### Updating without a full rebuild
+
+```bash
+npm run update:places -- --base build/<version> --importance importance.bin   # -> build/<new version>/
+npm run upload -- --dir build/<new version> --prune-keep 2
+```
+
+This downloads the daily [replication diffs](https://wiki.openstreetmap.org/wiki/Planet.osm/diffs) since the base's source timestamp (at most 14, `--max-diffs`), rewrites only the tiles they touch, merges the id index and regenerates the name index and `areas.pmtiles`. The result is an ordinary version, so the Worker needs no changes. For a regional build, pass the extract's `--replication-url`; `--changes a.osc.gz,b.osc.gz` applies files you already have.
+
+One day of changes on the planet took a little over 5 minutes on a laptop (about half of it the name index, peak memory 5 GB) and touched 11,600 of 7.4M tiles.
+
+What an update does not do, until the next full build:
+
+- Ways and relations already in the dataset keep their point, bbox and outline when their geometry is edited. Tag changes apply.
+- `within` is recomputed only for places that changed, so it can lag behind a new, renamed or removed campus.
+
+Areas that are new to the dataset need node locations the diff does not have (about 110,000 nodes for that one day). With `NODE_LOCATIONS_TOKEN` set they come from [node-location-resolver](https://github.com/iandees/node-location-resolver) (`NODE_LOCATIONS_URL` picks the instance), and only what it cannot answer goes to the OSM API. Without the token everything comes from the OSM API, in batches of 500.
+
 ### Planet build
 
 A full planet build produces about 30.7M places in 7.4M tiles, 205K campus areas in `areas.pmtiles` and a name index of 7.6M terms. It runs weekly on a single `m6id.2xlarge` (8 vCPU, 32 GB, local NVMe) that `infra/aws/` starts on a schedule and terminates when done, in about 75 to 90 minutes for under a dollar. Where the time goes:
@@ -114,7 +132,7 @@ Each build goes to a new version prefix and is activated last, so a failed run n
 
 ```
 src/shared/   place schema, storage layout, tile math, PlacesStore (query engine used by the Worker and tests)
-src/builder/  build.ts (pipeline), categories.ts, normalize.ts, pmtiles-writer.ts, upload.ts
+src/builder/  build.ts (pipeline), update.ts (apply diffs), categories.ts, normalize.ts, pmtiles-writer.ts, upload.ts
 src/worker/   Cloudflare Worker (R2 + Cache API)
 scripts/      make-fixture.ts, make-synthetic.ts (load test), refresh.sh (cron)
 test/         unit tests, end-to-end pipeline tests
@@ -126,7 +144,7 @@ test/         unit tests, end-to-end pipeline tests
 - **Importance covers only Wikidata-linked places** (a minority of places, mostly through their brand). Among unlinked places an unlocated name search is still an arbitrary sample.
 - **Typo tolerance** in name search, and infix matches (`burg` in `hamburger`): the index is word-prefix only.
 - **Linear features**: only points and areas are kept. Unclosed ways (e.g. a named running track mapped as a line) are skipped.
-- **Minutely or daily diffs**: the format is rebuild-oriented. Weekly full rebuilds are the intended update path.
+- **Scheduled daily updates**: `update:places` (above) is run by hand; `infra/aws/` still does only the weekly full rebuild.
 
 Data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright). If your app shows this data, it must show attribution.
 

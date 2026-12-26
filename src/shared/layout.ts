@@ -35,6 +35,8 @@ export interface BuildMeta {
   /** Replication timestamp of the source extract, when it has one. */
   source_timestamp: string | null;
   source_file: string;
+  /** Set when the version was made by applying changes to another version (builder/update.ts). */
+  base_version?: string;
   zoom: number;
   places: number;
   tiles: number;

@@ -113,6 +113,14 @@ function bboxOf(polys: PolygonCoords[]): [number, number, number, number] {
   return [round7(w), round7(s), round7(e), round7(n)];
 }
 
+/** Where a place is: its representative point, plus bbox and outline for areas. */
+export interface PlaceGeometry {
+  lon: number;
+  lat: number;
+  bbox?: Place["bbox"];
+  shape?: Place["shape"];
+}
+
 export function normalizeFeature(f: OsmiumFeature, importance?: ImportanceLookup): Place | null {
   const props = f.properties;
   const type = props["@type"] as OsmType | undefined;
@@ -121,28 +129,44 @@ export function normalizeFeature(f: OsmiumFeature, importance?: ImportanceLookup
 
   const tags: Record<string, string> = {};
   for (const [k, v] of Object.entries(props)) if (k[0] !== "@") tags[k] = String(v);
+  return buildPlace(type, osmId, tags, (category) => featureGeometry(f.geometry, category), importance);
+}
 
+function featureGeometry(geom: OsmiumFeature["geometry"], category: string): PlaceGeometry | null {
+  if (geom.type === "Point") {
+    const [lon, lat] = geom.coordinates as [number, number];
+    return { lon, lat };
+  }
+  if (geom.type !== "Polygon" && geom.type !== "MultiPolygon") return null;
+  const polys = (geom.type === "Polygon" ? [geom.coordinates] : geom.coordinates) as PolygonCoords[];
+  if (!polys.length || !polys[0].length) return null;
+  const [lon, lat] = representativePoint(polys);
+  const bbox = bboxOf(polys);
+  const shape = CAMPUS_CATEGORIES.has(category) && spanMeters(bbox) >= MIN_SHAPE_SPAN_M ? (simplifyShape(polys, bbox) ?? undefined) : undefined;
+  return { lon, lat, bbox, shape };
+}
+
+/** Whether an object with these tags is a place at all, whatever its geometry. */
+export function isPlace(tags: Record<string, string>): boolean {
+  return !!(tags.name?.trim() || tags.brand?.trim()) && classify(tags) !== null;
+}
+
+/** The place for an object's tags; `locate` supplies the geometry once the category is known. */
+export function buildPlace(
+  type: OsmType,
+  osmId: number,
+  tags: Record<string, string>,
+  locate: (category: string) => PlaceGeometry | null,
+  importance?: ImportanceLookup,
+): Place | null {
   const name = tags.name?.trim() || tags.brand?.trim();
   if (!name) return null;
   const cls = classify(tags);
   if (!cls) return null;
 
-  let lon: number;
-  let lat: number;
-  let bbox: Place["bbox"];
-  let shape: Place["shape"];
-  const geom = f.geometry;
-  if (geom.type === "Point") {
-    [lon, lat] = geom.coordinates as [number, number];
-  } else if (geom.type === "Polygon" || geom.type === "MultiPolygon") {
-    const polys = (geom.type === "Polygon" ? [geom.coordinates] : geom.coordinates) as PolygonCoords[];
-    if (!polys.length || !polys[0].length) return null;
-    [lon, lat] = representativePoint(polys);
-    bbox = bboxOf(polys);
-    if (CAMPUS_CATEGORIES.has(cls.category) && spanMeters(bbox) >= MIN_SHAPE_SPAN_M) shape = simplifyShape(polys, bbox) ?? undefined;
-  } else {
-    return null;
-  }
+  const geometry = locate(cls.category);
+  if (!geometry) return null;
+  const { lon, lat, bbox, shape } = geometry;
   if (!Number.isFinite(lon) || !Number.isFinite(lat)) return null;
 
   const place: Place = {
