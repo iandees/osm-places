@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Manage the weekly update stack.
+# Manage the update stack (weekly full build, daily diff update).
 #   infra/aws/deploy.sh deploy [--set-r2-credentials]   create/update the stack and publish the builder code (git HEAD)
-#   infra/aws/deploy.sh run-now [--force]               start a build now (--force: even if the planet is unchanged)
+#   infra/aws/deploy.sh set-node-token <file>           store the node-location-resolver token for the builder
+#   infra/aws/deploy.sh run-now [full|update]           start a run now (default: update)
 #   infra/aws/deploy.sh status                          schedule, running builders, recent logs
 #   infra/aws/deploy.sh logs [run-id]                   print a log (default: latest)
 # Uses AWS_PROFILE (default openaddresses) in us-east-1. --set-r2-credentials reads access_key_id, secret_access_key
@@ -39,14 +40,22 @@ PY
   fi
   echo "alerts: subscribe to $(out TopicArn), e.g. aws sns subscribe --topic-arn $(out TopicArn) --protocol email --notification-endpoint <address>"
   ;;
+set-node-token)
+  [ -s "${2:-}" ] || { echo "usage: deploy.sh set-node-token <file>"; exit 2; }
+  "${AWS[@]}" ssm put-parameter --name /osm-places/node-locations-token --type SecureString --overwrite --value "file://$2" >/dev/null
+  echo "stored /osm-places/node-locations-token"
+  ;;
 run-now)
-  TAGS="ResourceType=instance,Tags=[{Key=Project,Value=osm-places},{Key=Name,Value=osm-places-update}"
-  [ "${2:-}" = "--force" ] && TAGS="$TAGS,{Key=Force,Value=1}"
+  MODE="${2:-update}"
+  case "$MODE" in full) TYPE=() ;; update) TYPE=(--instance-type m6id.xlarge) ;; *) echo "mode is full or update"; exit 2 ;; esac
   "${AWS[@]}" ec2 run-instances --launch-template "LaunchTemplateId=$(out LaunchTemplateId),Version=\$Latest" \
-    --count 1 --tag-specifications "$TAGS]" --query 'Instances[0].InstanceId' --output text
+    --count 1 ${TYPE[@]+"${TYPE[@]}"} --tag-specifications "ResourceType=instance,Tags=[{Key=Project,Value=osm-places},{Key=Name,Value=osm-places-update},{Key=Mode,Value=$MODE}]" \
+    --query 'Instances[0].InstanceId' --output text
   ;;
 status)
-  "${AWS[@]}" scheduler get-schedule --name osm-places-weekly-update --query '[State,ScheduleExpression]' --output text
+  for S in weekly daily; do
+    "${AWS[@]}" scheduler get-schedule --name "osm-places-$S-update" --query '[Name,State,ScheduleExpression]' --output text
+  done
   "${AWS[@]}" ec2 describe-instances --filters Name=tag:Project,Values=osm-places Name=tag:Name,Values=osm-places-update \
     Name=instance-state-name,Values=pending,running,stopping,stopped --query 'Reservations[].Instances[].[InstanceId,InstanceType,State.Name,LaunchTime]' --output text
   "${AWS[@]}" s3 ls "s3://$(out Bucket)/logs/" | tail -5
@@ -56,5 +65,5 @@ logs)
   RUN="${2:-$("${AWS[@]}" s3 ls "s3://$BUCKET/logs/" | awk '{print $4}' | sort | tail -1)}"
   "${AWS[@]}" s3 cp "s3://$BUCKET/logs/${RUN%.log}.log" -
   ;;
-*) sed -n 2,9p "$0"; exit 2 ;;
+*) sed -n 2,10p "$0"; exit 2 ;;
 esac

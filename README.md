@@ -113,7 +113,7 @@ Areas that are new to the dataset need node locations the diff does not have (ab
 
 ### Planet build
 
-A full planet build produces about 30.7M places in 7.4M tiles, 205K campus areas in `areas.pmtiles` and a name index of 7.6M terms. It runs weekly on a single `m6id.2xlarge` (8 vCPU, 32 GB, local NVMe) that `infra/aws/` starts on a schedule and terminates when done, in about 75 to 90 minutes for under a dollar. Where the time goes:
+A full planet build produces about 30.7M places in 7.4M tiles, 205K campus areas in `areas.pmtiles` and a name index of 7.6M terms. It runs weekly (and `update:places` daily, see above) on a single `m6id.2xlarge` (8 vCPU, 32 GB, local NVMe) that `infra/aws/` starts on a schedule and terminates when done, in about 75 to 90 minutes for under a dollar. Where the time goes:
 
 1. `osmium tags-filter` over the planet: I/O bound.
 2. `osmium export`: has to keep node locations for every way and relation it builds an area from, so it uses a disk-backed index (`--index-type sparse_file_array`) on a box this size.
@@ -144,7 +144,6 @@ test/         unit tests, end-to-end pipeline tests
 - **Importance covers only Wikidata-linked places** (a minority of places, mostly through their brand). Among unlinked places an unlocated name search is still an arbitrary sample.
 - **Typo tolerance** in name search, and infix matches (`burg` in `hamburger`): the index is word-prefix only.
 - **Linear features**: only points and areas are kept. Unclosed ways (e.g. a named running track mapped as a line) are skipped.
-- **Scheduled daily updates**: `update:places` (above) is run by hand; `infra/aws/` still does only the weekly full rebuild.
 
 Data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright). If your app shows this data, it must show attribution.
 

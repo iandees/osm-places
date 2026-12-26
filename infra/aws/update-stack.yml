@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >
-  osm-places weekly refresh. EventBridge Scheduler launches a short-lived EC2 instance that builds the planet
-  dataset, uploads it to R2 and terminates itself. Deploy with infra/aws/deploy.sh (it sets the Project tag on the stack).
+  osm-places refresh. EventBridge Scheduler launches a short-lived EC2 instance that publishes a new dataset to R2
+  and terminates itself: a full planet build weekly, and an update from the daily diffs every day. Deploy with infra/aws/deploy.sh (it sets the Project tag on the stack).
 
 Parameters:
   VpcId:
@@ -14,6 +14,14 @@ Parameters:
     Type: String
     Default: cron(0 8 ? * FRI *)
     Description: UTC. osm-pds publishes the planet weekly; a run on an unchanged planet exits early.
+  UpdateScheduleExpression:
+    Type: String
+    Default: cron(0 3 * * ? *)
+    Description: UTC. The daily diff is published shortly after midnight.
+  UpdateInstanceType:
+    Type: String
+    Default: m6id.xlarge
+    Description: An update needs about 6 GB RAM and 20 GB of scratch disk on instance storage.
   KeepVersions:
     Type: Number
     Default: 2
@@ -135,6 +143,9 @@ Resources:
                 Action: [ec2:RunInstances, ec2:CreateTags]
                 Resource: "*"
               - Effect: Allow
+                Action: ssm:GetParameters # the launch template's image id is resolve:ssm:...
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/canonical/*
+              - Effect: Allow
                 Action: iam:PassRole
                 Resource: !GetAtt InstanceRole.Arn
                 Condition: { StringEquals: { "iam:PassedToService": ec2.amazonaws.com } }
@@ -153,6 +164,38 @@ Resources:
         RoleArn: !GetAtt SchedulerRole.Arn
         Input: !Sub '{"LaunchTemplate":{"LaunchTemplateId":"${LaunchTemplate}","Version":"$Latest"},"MinCount":1,"MaxCount":1}'
         RetryPolicy: { MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600 }
+
+  DailySchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: osm-places-daily-update
+      Description: Launch an instance that applies the daily diffs to the live dataset
+      ScheduleExpression: !Ref UpdateScheduleExpression
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:ec2:runInstances
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: !Sub '{"LaunchTemplate":{"LaunchTemplateId":"${LaunchTemplate}","Version":"$Latest"},"MinCount":1,"MaxCount":1,"InstanceType":"${UpdateInstanceType}","TagSpecifications":[{"ResourceType":"instance","Tags":[{"Key":"Project","Value":"osm-places"},{"Key":"Name","Value":"osm-places-update"},{"Key":"Mode","Value":"update"}]}]}'
+        RetryPolicy: { MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600 }
+
+  # A launch that fails leaves no instance and no log, so it has to be reported from here.
+  LaunchFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: osm-places-launch-failed
+      AlarmDescription: EventBridge Scheduler could not start an osm-places builder
+      Namespace: AWS/Scheduler
+      MetricName: TargetErrorCount
+      Dimensions: [{ Name: ScheduleGroup, Value: default }]
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
 
 Outputs:
   Bucket: { Value: !Ref BuilderBucket }
